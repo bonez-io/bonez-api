@@ -74,9 +74,11 @@ def identity(call):
                  body={'description': 'Review', 'body': 'Verify the owner.'})
     try:
         account = call('createServiceAccount', body={'name': name, 'approval_policy': 'per_use',
+                       'vault_item_id': os.environ.get('BONEZ_VAULT_ITEM_ID'),
                        'grant': {'capability': 'skills.read', 'skill_name': name}})
         grant = {'account_id': account['id']}
         try:
+            assert account['vault_item_id'] == os.environ.get('BONEZ_VAULT_ITEM_ID')
             if target := os.getenv('BONEZ_TARGET_TOKEN'):
                 call('getServiceAccount', path=grant, as_token=target, expect=404)
             issued = call('issueServiceToken', path=grant)
@@ -145,6 +147,8 @@ def model(call):
 
 def workspace(call):
     assert call('getWorkspace')['id'] and call('listWorkspaceMembers')['items']
+    for op in ('listAgents', 'listLoops', 'listPlugins'):
+        assert 'items' in call(op)
     assert call('listWorkspaceRepositories')['items'] and 'ready' in call('getWorkspaceOnboarding')
     name = 'transfer-' + uuid4().hex[:12]
     path = {'name': name}
@@ -186,6 +190,9 @@ def usage(call):
 def evidence(call):
     if os.getenv('BONEZ_TEST_CLOUD') == '1':
         call('getEvidenceCloud')
+        if source := os.environ.get('BONEZ_TEST_LOG_SOURCE'):
+            probe = dict(json.loads(source), minutes=2, limit=1)
+            assert call('lookupCloudLogs', body=probe)['resource_id']
     db = next(row for row in call('listEvidenceDatabases')['items'] if row['name'] == 'Sample shop (PostgreSQL)')
     path = {'connection_id': db['connection_id']}
     assert 'shop' in call('getEvidenceSchema', path=path)['schemas']
@@ -251,6 +258,7 @@ def execution(call):
         try:
             assert runner == call('getRunner', path=registration)
             assert runner in call('selectRunners', path={'tag': name})['items']
+            assert call('renameRunner', path=registration, body={'name': name + '-renamed'})['id'] == runner['id']
             call('issueRunnerEnrollment', path=registration)
         finally:
             call('removeRunner', path=registration)
@@ -269,6 +277,15 @@ def execution(call):
         finish()
         call('prepareEnvironment', path=path)
         finish()
+        status = call('getEnvironment', path=path)
+        change = {'ref': 'main', 'expected_spec_hash': status['spec_hash'], 'test': 'unittest'}
+        updated = call('updateEnvironment', path=path, body=change)
+        assert updated['spec_hash'] != status['spec_hash']
+        final = wait(lambda: call('getEnvironment', path=path), lambda r: r['state'] in ('ready', 'failed'), 300)
+        if final['build_id']:
+            assert final['test_state'] == 'failed' and final['exit_code'], 'Use a fixture with a failing unittest'
+        else:
+            assert final['test_state'] == 'not_run'
     finally:
         call('deleteEnvironment', path=path)
 
