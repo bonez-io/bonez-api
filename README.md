@@ -4,12 +4,12 @@ This is the **distribution contract** for clients and automation. [OpenAPI](open
 
 | Journey | First round trip | Next |
 |---|---|---|
-| **Build with Bonez** | Author a shared skill, read back its revision, detect drift, update or delete conditionally. | Import and deploy a versioned agent, rig, environment and loop. |
-| **Embed Bonez into a product** | A backend starts an existing manual loop, repeats a request after simulated transport loss, then observes the same run to a terminal state. | Structured outputs, cancellation, signed callbacks, approvals and event delivery. |
+| **Build with Bonez** | Author a shared skill, read back its revision, detect drift, update or delete conditionally. | [Deploy a factory from Git](e2e/failure-factory.json) and compare the second client's plan. |
+| **Embed Bonez into a product** | A backend starts an existing manual loop, repeats a request after simulated transport loss, then observes the same run to a terminal state. | [Handle a failure](e2e/failure_factory.py) against that factory and recover the same record, run and handoff on redelivery. |
 
 The contract separates durable **resources** from **actions**. A plan or refresh must never start a run. A successful start acknowledges a run, not the outcome of that run. Use the `terminal` field to stop waiting and inspect `status` before treating it as success.
 
-The private `0.1.0-alpha.2` export has **97 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
+The private `0.1.0-alpha.3` export has **97 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
 
 The standard bearer is a signed-in workspace session, subject to the workspace pilot and feature permissions. Pin requests with `X-Bonez-Expected-Org` after reading `getWorkspace`. A scoped service token is valid **only** for `getServiceSkill` and never for unattended loop starts. Keep token issuance and runner enrollment responses out of logs, state files and Git.
 

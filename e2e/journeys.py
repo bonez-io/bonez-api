@@ -17,7 +17,7 @@ from http.client import HTTPConnection
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from contract import Bonez, OPERATIONS, ROOT, python_call
+from contract import OPERATIONS, ROOT, Bonez, python_call
 
 
 @contextmanager
@@ -67,7 +67,7 @@ def wait(fetch, ready, seconds=120):
         time.sleep(1)
 
 
-def identity(call):
+def identity(call, active_run=None):
     name = 'access-' + uuid4().hex[:12]
     path = {'name': name}
     skill = call('putSkill', path=path, headers={'if-none-match': '*'}, receipt=True,
@@ -90,9 +90,20 @@ def identity(call):
                                                          'revision': skill['data']['revision']})
             assert call('getServiceSkill', path=path, as_token=token) == skill['data']
             call('getServiceSkill', path=path, as_token=token, expect=403)
+            if active_run:
+                # The caller is waiting on a real loop approval. A second read is explicitly
+                # authorized first: the earlier consumption cannot explain the denial below.
+                call('approveServiceRead', path=grant, body={'token_version': issued['token_version'],
+                                                             'revision': skill['data']['revision']})
+                assert call('getServiceAccount', path=grant)['approved_revision'] == skill['data']['revision']
+                assert not call('getRun', path=active_run)['terminal']
         finally:
             call('revokeServiceAccount', path=grant)
         call('getServiceSkill', path=path, as_token=token, expect=401)
+        if active_run:
+            assert not call('getRun', path=active_run)['terminal']
+            assert call('getServiceAccount', path=grant)['revoked_at']
+            print('PASS revoked while run pending:', active_run['id'], account['id'], flush=True)
     finally:
         call('deleteSkill', path=path, headers={'if-match': skill['etag']})
 
@@ -146,7 +157,8 @@ def model(call):
 
 
 def workspace(call):
-    assert call('getWorkspace')['id'] and call('listWorkspaceMembers')['items']
+    assert call('getWorkspace')['id'] and any(m['role'] == 'admin' for m in call('listWorkspaceMembers')['items'])
+    call('exportWorkspace', as_token=os.environ['BONEZ_OTHER_TOKEN'], expect=403)
     for op in ('listAgents', 'listLoops', 'listPlugins'):
         assert 'items' in call(op)
     assert call('listWorkspaceRepositories')['items'] and 'ready' in call('getWorkspaceOnboarding')
@@ -163,8 +175,24 @@ def workspace(call):
     kw = {'as_token': os.environ.get('BONEZ_TARGET_TOKEN')}
     if kw['as_token']:
         assert call('getWorkspace', **kw)['id'] != call('getWorkspace')['id']
+        if os.getenv('BONEZ_TEST_CLEAN_IMPORT') == '1':
+            assert not call('exportWorkspace', **kw)['skills']
+            selected = exported['repositories'][0]
+            with_scm = dict(manifest, vendors=[selected['provider']], repositories=[selected])
+            missing = call('previewWorkspaceImport', body=with_scm, **kw)
+            assert missing['missing_bindings']['repositories'] == [selected]
+            assert missing['next_action'] == {'kind': 'vendor_consent', 'vendor': selected['provider'],
+                                              'path': '/settings/integrations'}
     plan = call('previewWorkspaceImport', body=manifest, **kw)
     assert plan['create'] == [name] and plan['missing_bindings']['vault_placeholders']
+    if os.getenv('BONEZ_TEST_CLEAN_IMPORT') == '1':
+        assert plan['next_action']['kind'] == 'add_vault_item'
+        # Explicitly drop the optional SCM selection and rebind the skill to the target owner's vault name.
+        spec = dict(spec, body='Use ' + os.environ['BONEZ_TEST_TARGET_PLACEHOLDER'] + '.')
+        manifest['skills'] = [dict(name=name, **spec)]
+        resolved = call('previewWorkspaceImport', body=manifest, **kw)
+        assert not any(resolved['missing_bindings'].values()) and resolved['next_action'] is None
+        print('PASS consent handoff and explicit target vault rebind')
     assert call('importWorkspace', body=manifest, **kw)['created'] == [name]
     restored = call('getSkill', path=path, receipt=True, **kw)
     try:
@@ -195,6 +223,8 @@ def evidence(call):
             assert call('lookupCloudLogs', body=probe)['resource_id']
     db = next(row for row in call('listEvidenceDatabases')['items'] if row['name'] == 'Sample shop (PostgreSQL)')
     path = {'connection_id': db['connection_id']}
+    if target := os.getenv('BONEZ_TARGET_TOKEN'):
+        call('checkTablePresence', path=path, body={'schema_name': 'shop', 'table': 'orders'}, as_token=target, expect=403)
     assert 'shop' in call('getEvidenceSchema', path=path)['schemas']
     result = call('checkTablePresence', path=path, body={'schema_name': 'shop', 'table': 'orders'})
     assert result['has_rows'] and result['resource_id'].endswith('/shop/orders') and 'rows' not in result
@@ -291,7 +321,10 @@ def execution(call):
 
 
 def operations(call):
-    assert 'items' in call('listBoardTasks')
+    tasks = call('listBoardTasks')['items']
+    if task := os.environ.get('BONEZ_TEST_BOARD_TASK'):
+        assert any(row['id'] == task and row['source'] == 'user' for row in tasks)
+        assert not any(row['id'] == task for row in call('listBoardTasks', as_token=os.environ['BONEZ_OTHER_TOKEN'])['items'])
     assert call('listSuggestions', query={'kind': 'finding'})['items']
     mine = call('listSuggestions', query={'scope': 'mine'})['items'][0]
     path = {'suggestion_id': mine['id']}
@@ -305,13 +338,31 @@ def operations(call):
     path = {'suggestion_id': key}
     review = call('getSuggestion', path=path)
     assert review['agent_handles'] and review['run_id'] and review['status'] == 'suggested'
-    result = call('acceptSuggestion', path=path, body={'expected_revision': review['revision']})
+    args = {'expected_revision': review['revision']}
+    if review['kind'] == 'loop':
+        args['name'] = 'sdk-review-' + uuid4().hex[:12]
+    result = call('acceptSuggestion', path=path, body=args)
     assert result['created_agents'] or result['loop_name']
     assert call('getSuggestion', path=path)['status'] == 'accepted'
 
 
 def integrations(call):
     """Use a signed, disposable webhook connection provisioned by the fixture owner."""
+    if os.getenv('BONEZ_TEST_MCP_DIRECTORY'):
+        from release_provider import release, serve
+
+        with serve() as provider:
+            source = integration_delivery(call, 'unix://workspace-mcp/mcp', 'release_head')
+            expected = release()
+            assert source == {'title': expected['title'], 'url': expected['contentUrl']}
+            assert provider.reads == 1, 'Expected one customer read including replay and revocation attempts'
+            print('PASS developer MCP read → title/url mapping → successful run; one read after replay and revocation')
+    else:
+        source = integration_delivery(call, 'https://learn.microsoft.com/api/mcp', 'microsoft_docs_search')
+        assert source['url'].startswith('https://learn.microsoft.com/')
+
+
+def integration_delivery(call, endpoint, tool):
     hook = os.environ['BONEZ_TEST_HOOK_REF']
     url = urlsplit(os.environ['BONEZ_TEST_HOOK_URL'])
     if url.hostname != '127.0.0.1' or url.scheme != 'http' or not url.path.startswith('/hook/flow/webhook/'):
@@ -337,11 +388,15 @@ def integrations(call):
     try:
         call('bindLoop', path=path, body={'flow': published['flow'], 'expected_deployment': None, 'switch_on': True, 'bindings': []})
         wait(lambda: call('getLoop', path=path), lambda r: r['deployment']['status'] == 'ready')
-        binding = {'loop': name, 'revision': 1, 'step': 'review', 'tool': 'microsoft_docs_search'}
-        grant = call('registerIntegration', body=dict(binding, webhook_ref=hook, endpoint='https://learn.microsoft.com/api/mcp'))
+        binding = {'loop': name, 'revision': 1, 'step': 'review', 'tool': tool}
+        spec = dict(binding, webhook_ref=hook, endpoint=endpoint)
+        call('registerIntegration', body=spec, as_token=os.environ['BONEZ_OTHER_TOKEN'], expect=403)
+        grant = call('registerIntegration', body=spec)
         target = {'id': grant['id']}
         try:
             assert call('getIntegration', path=target) == grant and grant['tool_sha256']
+            if tenant := os.getenv('BONEZ_TARGET_TOKEN'):
+                call('getIntegration', path=target, as_token=tenant, expect=404)
             delivery = dict(binding, delivery_id=name)
             raw = b'{"type":"docs.requested"}'
             timestamp = str(int(time.time()))
@@ -360,15 +415,17 @@ def integrations(call):
             call('runIntegration', path=target, body=delivery, expect=404)
             post(raw, 200)
             call('runIntegration', path=target, body=dict(delivery, step='other'), expect=403)
+            call('runIntegration', path=target, body=dict(delivery, tool='other'), expect=403)
             result = call('runIntegration', path=target, body=delivery)
             post(raw, 200)
             assert call('runIntegration', path=target, body=delivery) == result
-            assert result['source']['url'].startswith('https://learn.microsoft.com/')
             run = wait(lambda: call('getRun', path={'id': result['id']}), lambda r: r['terminal'])
             assert run['status'] == 'succeeded' and run['steps'], run['status']
+            print('PASS delivery', name, '→', result['id'])
         finally:
             call('revokeIntegration', path=target)
         call('runIntegration', path=target, body=delivery, expect=404)
+        return result['source']
     finally:
         call('retireLoop', path=path, body={'expected_revision': 1})
 
@@ -430,12 +487,21 @@ def factory(call):
     assert call('getRunTrace', path=run)['revision'] == 1 and pin['revision'] == 2
     outcome = wait(lambda: call('getRun', path=run), lambda r: r['terminal'])
     assert outcome['status'] == 'succeeded' and any(s.get('handoff') for s in outcome['steps']), outcome['status']
+    traced = call('getRunTrace', path=run)
+    review = next(s for s in traced['steps'] if s['node_id'] == 'review')
+    assert review['state'] == 'succeeded' and review['duration_ms'] >= 0 and review['cost_microusd'] >= 0
+    call('evaluateTrial', body={'id': run['id'], 'steps': [check]}, expect=409)
+    print('PASS trial, negative evaluation and live trace', trial['id'], run['id'])
     if approver:
         other = os.environ['BONEZ_OTHER_TOKEN']
         pending = call('runLoop', path=path, body={'request_id': name + '-approval'})
         def find():
             return next((a for a in call('listApprovals', as_token=other)['items'] if a['run_id'] == pending['id']), None)
         ask = wait(find, bool)
+        if os.getenv('BONEZ_TEST_REVOKE') == '1':
+            assert os.environ['BONEZ_VAULT_ITEM_ID'] and os.environ['BONEZ_TARGET_TOKEN']
+            identity(call, active_run=pending)
+            assert find()['id'] == ask['id']
         args = {'path': {'id': ask['id']}, 'body': {'decision': 'deny', 'request_id': name}}
         call('decideApproval', **args, expect=403)
         denied = call('decideApproval', **args, as_token=other)

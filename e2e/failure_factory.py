@@ -7,6 +7,8 @@ fact. This is not a native subscription or outbound callback from Bonez.
 
 import json
 import os
+from copy import deepcopy
+from difflib import unified_diff
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import build_opener
@@ -78,11 +80,11 @@ def plan(api, name, repo, config, model, spec):
     return [key for live, expected in desired for key, value in expected.items() if live.get(key) != value]
 
 
-def investigate(api, name, repo, delivery):
+def investigate(api, name, repo, delivery, evidence):
     target = {'type': 'Repository', 'key': repo}
     link = dict(target, alias='release')
     path = {'source': 'failures', 'key': delivery}
-    value = {'alias': 'release', 'value': 'Release check failed: ' + delivery,
+    value = {'alias': 'release', 'value': 'Release check failed: ' + delivery + '; evidence: ' + evidence,
              'mapping': {'version': 1, 'aliases': [link]}}
     receipt = api('applyModelSourceRecord', path=path, body=dict(value, expected_revision=0))
     current = api('getModelSourceRecord', path=path)
@@ -92,6 +94,33 @@ def investigate(api, name, repo, delivery):
     request = {'request_id': delivery, 'input': {'record': current['memory'], 'failure': value['value']}}
     run = api('runLoop', path={'name': name}, body=request)
     return receipt, run
+
+
+def import_copy(source, target, name):
+    """Export the actual published manual loop and agent, then adopt under fresh names in this workspace."""
+    agent = source('getAgent', path={'handle': name}, query={'version': 1})
+    published = source('getLoopRevision', path={'name': name, 'revision': 1})
+    spec = deepcopy(published['spec'])
+    clone = name + '-import'
+    path = {'name': clone}
+    spec['name'] = clone
+    spec.pop('owner', None)  # server assigns ownership; references stay in the same workspace
+    step = next(s for s in spec['nodes'] if s['kind'] == 'agent')
+    assert step['agent'] == {'ref': name, 'pin': agent['version']}
+    made = target('createAgent', body={'handle': clone, 'request_id': clone, 'spec': agent['spec']})
+    assert made['spec'] == agent['spec']
+    step['agent'] = {'ref': clone, 'pin': made['version']}
+    assert target('validateLoop', path=path, body=spec)['valid']
+    draft = target('saveLoopDraft', path=path, body={'spec': spec, 'expected_revision': 0, 'expected_draft_sha256': None})
+    imported = target('publishLoop', path=path, body=draft)
+    try:
+        assert source('getLoopRevision', path=dict(path, revision=1)) == imported
+        assert all(imported['spec'][k] == v for k, v in spec.items())
+        assert source('getLoop', path=path)['deployment'] is None
+        assert source('getLoopRevision', path={'name': name, 'revision': 1}) == published
+        print('PASS exported pinned agent and loop imported as', clone, 'without activating it')
+    finally:
+        target('retireLoop', path=path, body={'expected_revision': 1})
 
 
 def main():
@@ -112,11 +141,19 @@ def main():
             assert provision(ts, name, repo, config, model, existing=pin) == []
             changed = dict(config, skill=dict(config['skill'], body='Changed'))
             assert plan(ts, name, repo, changed, model, desired_loop(name, changed)) == ['body']
+            diff = unified_diff(json.dumps(config, indent=2).splitlines(), json.dumps(changed, indent=2).splitlines(),
+                                fromfile='a/failure-factory.json', tofile='b/failure-factory.json', lineterm='')
+            print('\n'.join(diff))
             print('PASS Git fixture provisioned; TypeScript found zero changes and detected a changed skill', flush=True)
-            first, sent = investigate(py, name, repo, delivery)
+            import_copy(py, ts, name)
+            db = next(row for row in py('listEvidenceDatabases')['items'] if row['name'] == 'Sample shop (PostgreSQL)')
+            check = ts('checkTablePresence', path={'connection_id': db['connection_id']},
+                       body={'schema_name': 'shop', 'table': 'orders'})
+            assert check['has_rows'] and 'rows' not in check
+            first, sent = investigate(py, name, repo, delivery, check['resource_id'])
             assert first['action'] == 'create' and first['commit']
             # The second handler knows only the original delivery, never the first receipt.
-            replay, recovered = investigate(ts, name, repo, delivery)
+            replay, recovered = investigate(ts, name, repo, delivery, check['resource_id'])
             assert replay['action'] == 'unchanged' and replay['commit'] is None
             assert replay['memory'] == first['memory'] and sent == recovered
             run = wait(lambda: ts('getRun', path=recovered), lambda r: r['terminal'])
@@ -126,11 +163,10 @@ def main():
             assert step['state'] == 'succeeded' and step['handoff']
             with build_opener(NoRedirect).open(recorder + '/debug/requests?script=lab-one-step.step&tool=submit_result', timeout=10) as res:
                 inputs = [json.dumps([r['system_text'], r['messages']]) for r in json.load(res)['requests']]
-            assert any(all(marker in text for marker in (first['memory'], delivery, config['skill']['body'])) for text in inputs)
-            db = next(row for row in py('listEvidenceDatabases')['items'] if row['name'] == 'Sample shop (PostgreSQL)')
-            check = ts('checkTablePresence', path={'connection_id': db['connection_id']},
-                       body={'schema_name': 'shop', 'table': 'orders'})
-            assert check['has_rows'] and 'rows' not in check
+            markers = (first['memory'], delivery, config['skill']['body'], check['resource_id'])
+            assert any(all(marker in text for marker in markers) for text in inputs)
+            trace = ts('getRunTrace', path=recovered)
+            assert trace['terminal'] and trace['cost_microusd'] >= 0
             print(json.dumps({'failure': delivery, 'record': replay['memory'], 'run': sent['id'],
                               'status': run['status'], 'evidence': check['resource_id'], 'handoff': step['handoff']}))
         finally:

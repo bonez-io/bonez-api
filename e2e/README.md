@@ -45,6 +45,25 @@ Use the wheel and npm tarball generated from this `openapi.json`. The URL must n
 
 The loopback fixture in `testkit/` is deliberately too small for these journeys. A package smoke test is not a substitute for an authorized run against the service.
 
+## Explicit checks on a buildless computer
+
+`runner.py` registers a dedicated tag, hands one join token to a trusted installer on stdin and checks replay refusal, heartbeat, the selector, removal and credential invalidation. The fixture owner provides the installer executable and arguments, plus `BONEZ_TEST_REPO`, `BONEZ_TEST_FAIL_SHA` and `BONEZ_TEST_CHECK_SHA`: two full commits reachable from the local mirror's `main` branch, with failing and passing Python tests respectively. Run `.venv/bin/python e2e/runner.py <installer> [args...]` with the two test bearers. The installer receives a JSON line (`id`, `tag`, `token`); it replies `enrolled`, responds to `check` with `checked` after reporting a result and confirms `removed` with `revoked` after checking credential refusal.
+
+For the explicit runner path, enroll with `facts.workspace_checks_v1` set to `["unittest"]` and run the heartbeat normally. Ordinary machines don't advertise check support. The operator runs this standalone companion for each assignment on the enrolled host. Give it only the computer credential via stdin, a **trusted bare mirror** of the selected repository and a digest-pinned local image with `sh`, `tar`, `timeout` and Python 3. Use a dedicated test host and trusted synthetic repositories.
+
+```sh
+python3 e2e/check_worker.py --url "$GATEWAY_ORIGIN" --computer "$COMPUTER_ID" \
+  --repository "$REPO" --mirror "$BARE_MIRROR" --image "$IMAGE_ID" < "$CREDENTIAL_FILE"
+```
+
+The companion claims once, checks the repository and ancestry, and feeds `git archive` to an offline, read-only container. It submits only attempt, commit and exit status; no repository credentials, environment secrets or output. The gateway trusts that computer's report. A stale recipe, wrong SHA, revoked computer or replaced assignment cannot complete the check. Poll `getEnvironment` for the same `check_id`; any missing verdict after five minutes is a failed attempt. No template build is implied.
+
+## Developer MCP and governance
+
+- To substitute the Git read for Learn, the operator mounts a dedicated directory at `/run/bonez/workspace-mcp` in the gateway and configures `BONEZ_WORKSPACE_MCP_READ=unix://workspace-mcp/mcp#release_head` and `BONEZ_WORKSPACE_MCP_ORG_ID` for the exact tenant. Set `BONEZ_TEST_MCP_DIRECTORY` to the host directory, then run `journeys.py integrations` with the signed webhook settings above. The provider needs a Git checkout. Only `provider.sock` is used. Expect one read per SDK even after signed replay. This maps title and URL into the agent step, not a native graph subscription.
+- To check revocation while work is pending, run `journeys.py factory` with the approver, `BONEZ_TEST_REVOKE=1`, `BONEZ_TARGET_TOKEN` and an admin-owned `BONEZ_VAULT_ITEM_ID`. The caller consumes one read and approves another before revoking. The person owns the pending loop; the service account owns only the scoped read. The fixture owner verifies audit attribution separately.
+- For a clean import, set `BONEZ_TEST_CLEAN_IMPORT=1` and `BONEZ_TEST_TARGET_PLACEHOLDER` to the target owner's existing vault placeholder. The test verifies a vendor consent action, omits the optional vendor binding, resolves the placeholder and re-previews before import. No vendor authorization or vault value travels in the manifest.
+
 ## Adoption, cross-interface checks and the failure handler
 
 Use the installed clients above on a trusted disposable server, with `BONEZ_TEST=1` and both origins set to the same loopback gateway. Use the same signed-in person on HTTP and MCP. A personal MCP key does not have the same retry identity. The fixture owner supplies these inputs; contributors need no backend source or production credentials.
