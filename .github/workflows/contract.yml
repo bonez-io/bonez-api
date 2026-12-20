@@ -12,6 +12,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Test the compatibility guard
+        run: python -m unittest -v compatibility.test_compatibility
+      - name: Check published v1alpha1 operations against the pinned contract
+        run: python compatibility/check.py
       - run: python -m pip install openapi-spec-validator==0.7.2
       - run: openapi-spec-validator openapi.json
       - run: python check_contract.py
