@@ -19,9 +19,11 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def get(path):
+def get(path, *, expected_org=None):
     req = Request(os.environ['BONEZ_URL'].rstrip('/') + '/api/v1alpha1/' + path,
                   headers={'Authorization': 'Bearer ' + os.environ['BONEZ_TOKEN']})
+    if expected_org is not None:
+        req.add_header('X-Bonez-Expected-Org', expected_org)
     with build_opener(NoRedirect).open(req, timeout=15) as result:
         return json.load(result), result.headers.get('etag')
 

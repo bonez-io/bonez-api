@@ -21,13 +21,16 @@ from contract import OPERATIONS, ROOT, Bonez, python_call
 
 
 @contextmanager
-def sdk(language, token):
+def sdk(language, token, *, expected_org=None):
     url = os.environ['BONEZ_URL']
-    client = Bonez(url=url, token=token)
+    client = Bonez(url=url, token=token, expected_org=expected_org)
     peer = None
     if language == 'typescript':
+        env = {'PATH': os.environ['PATH'], 'BONEZ_URL': url, 'BONEZ_TOKEN': token}
+        if expected_org is not None:
+            env['BONEZ_EXPECTED_ORG'] = expected_org
         peer = subprocess.Popen(['node', ROOT / 'e2e/contract_peer.mjs'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                env={'PATH': os.environ['PATH'], 'BONEZ_URL': url, 'BONEZ_TOKEN': token}, text=True)
+                                env=env, text=True)
     passed = set()
 
     def call(op, *, expect=None, as_token=None, receipt=False, **args):
@@ -36,7 +39,7 @@ def sdk(language, token):
             peer.stdin.flush()
             result = json.loads(peer.stdout.readline())
         else:
-            result = python_call(Bonez(url=url, token=as_token) if as_token else client, op, args)
+            result = python_call(Bonez(url=url, token=as_token, expected_org=expected_org) if as_token else client, op, args)
         status = result['status']
         if expect is None:
             expect = next(int(code) for code in OPERATIONS[op][2]['responses'] if code.startswith('2'))

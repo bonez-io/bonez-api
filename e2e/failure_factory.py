@@ -19,6 +19,11 @@ from journeys import sdk, wait
 from parity import NoRedirect, get
 
 
+def desired_rig(config, model):
+    rig = config['rig']
+    return dict(rig, main=dict(rig['main'], model=model))
+
+
 def desired_loop(name, config):
     spec = definition(name, name)
     spec.update(config['loop'], environment={'name': name})
@@ -41,8 +46,7 @@ def provision(api, name, repo, config, model, existing=None):
         return []
     create = {'if-none-match': '*'}
     api('putSkill', path=path, headers=create, body=config['skill'])
-    rig = config['rig']
-    saved = api('putRig', path={'rig_id': name}, headers=create, body=dict(rig, main=dict(rig['main'], model=model)))
+    saved = api('putRig', path={'rig_id': name}, headers=create, body=desired_rig(config, model))
     assert saved['ready'], saved['blocked_models']
     api('createEnvironment', body=dict(config['environment'], name=name, repository=repo))
     environment = wait(lambda: api('getEnvironment', path=path), lambda r: r['state'] in ('ready', 'failed'), 300)
@@ -73,8 +77,9 @@ def plan(api, name, repo, config, model, spec):
     assert current['revision'] == agent['version'] == skill['revision'] == 1
     assert current['deployment']['pin']['revision'] == 1 and current['deployment']['pin']['enabled']
     assert api('getAgentRig', path={'handle': name})['rig']['id'] == name
-    desired = [(skill['spec'], config['skill']), (rig, {'name': config['rig']['name']}),
-               (rig['main'], dict(config['rig']['main'], model=model)), (env, dict(config['environment'], repository=repo)),
+    # The dry run expands omitted slot defaults, helpers and effort rules exactly as putRig would.
+    proposed = api('validateRig', path={'rig_id': name}, body=desired_rig(config, model))['spec']
+    desired = [(skill['spec'], config['skill']), (rig, proposed), (env, dict(config['environment'], repository=repo)),
                (agent['spec'], dict(config['agent'], skills=[name], rig={'mode': 'rig', 'rig': name})),
                (current['published']['spec'], spec)]
     return [key for live, expected in desired for key, value in expected.items() if live.get(key) != value]
@@ -134,13 +139,22 @@ def main():
     recorder = os.environ['BONEZ_TEST_MODEL_ORIGIN']
     assert urlsplit(recorder).hostname == '127.0.0.1'
     config = json.loads(Path(__file__).with_name('failure-factory.json').read_text())
+    org = get('workspace')[0]['id']
+    if org != os.environ.get('BONEZ_EXPECTED_ORG', 'payzeno-studio'):
+        raise SystemExit('Wrong test workspace; check the authorized session and BONEZ_EXPECTED_ORG')
     print('Disposable factory:', name, flush=True)
-    with sdk('python', os.environ['BONEZ_TOKEN']) as py, sdk('typescript', os.environ['BONEZ_TOKEN']) as ts:
+    with (sdk('python', os.environ['BONEZ_TOKEN'], expected_org=org) as py,
+          sdk('typescript', os.environ['BONEZ_TOKEN'], expected_org=org) as ts):
+        assert py('getWorkspace')['id'] == ts('getWorkspace')['id'] == org
         pin = provision(py, name, repo, config, model)
         try:
             assert provision(ts, name, repo, config, model, existing=pin) == []
             changed = dict(config, skill=dict(config['skill'], body='Changed'))
             assert plan(ts, name, repo, changed, model, desired_loop(name, changed)) == ['body']
+            edited = dict(config, rig=dict(config['rig'], description='Review a different release'))
+            assert plan(ts, name, repo, edited, model, desired_loop(name, edited)) == ['description']
+            assert plan(py, name, repo, config, model, desired_loop(name, config)) == []
+            print('PASS TypeScript detected rig description drift; Python verified the plan wrote nothing')
             diff = unified_diff(json.dumps(config, indent=2).splitlines(), json.dumps(changed, indent=2).splitlines(),
                                 fromfile='a/failure-factory.json', tofile='b/failure-factory.json', lineterm='')
             print('\n'.join(diff))
@@ -157,7 +171,7 @@ def main():
             assert replay['action'] == 'unchanged' and replay['commit'] is None
             assert replay['memory'] == first['memory'] and sent == recovered
             run = wait(lambda: ts('getRun', path=recovered), lambda r: r['terminal'])
-            assert run == py('getRun', path=sent) == get('runs/' + sent['id'])[0]
+            assert run == py('getRun', path=sent) == get('runs/' + sent['id'], expected_org=org)[0]
             assert run['status'] == 'succeeded', run['status']
             step = next(s for s in run['steps'] if s['node_id'] == 'step')
             assert step['state'] == 'succeeded' and step['handoff']
