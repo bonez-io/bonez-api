@@ -56,7 +56,7 @@ class Handler(BaseHTTPRequestHandler):
         if auth not in ('Bearer fixture-admin', 'Bearer fixture-reader'):
             return self.reply(401, {'code': 'unauthenticated'})
         if self.command != 'GET' and auth != 'Bearer fixture-admin':
-            return self.reply(403, {'code': 'forbidden'})
+            return self.reply(403, {'code': 'not_allowed' if self.path.endswith('/runs') else 'forbidden'})
 
         parts = urlsplit(self.path)
         resource = parts.path.removeprefix('/api/v1alpha1/')
@@ -75,7 +75,7 @@ class Handler(BaseHTTPRequestHandler):
         run = re.fullmatch('/api/v1alpha1/runs/([^/]+)', self.path)
         if run and self.command == 'GET':
             if run[1] not in self.server.runs:
-                return self.reply(404, {'code': 'run_not_found'})
+                return self.reply(404, {'code': 'flow_run_not_found'})
             return self.reply(200, self.server.runs[run[1]])
         return self.reply(404, {'code': 'unknown_path'})
 
@@ -91,9 +91,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             run_id = uuid5(NAMESPACE_URL, f'fixture:{LOOP}:{request_id}').hex
         except ValueError:
-            return self.reply(422, {'code': 'invalid_input'})
+            return self.reply(422, {'code': 'invalid_request'})
 
         # A retry returns the original run. No clock, background work or input echo.
+        payload = json.dumps(data.get('input', {}), sort_keys=True)
+        if self.server.inputs.setdefault(run_id, payload) != payload:
+            return self.reply(409, {'code': 'idempotency_conflict'})
         if run_id not in self.server.runs:
             self.server.runs[run_id] = {
                 'id': run_id, 'status': 'succeeded', 'terminal': True,
@@ -111,7 +114,7 @@ class Handler(BaseHTTPRequestHandler):
         create = self.headers.get('If-None-Match')
         if self.command == 'DELETE':
             if match is None:
-                return self.reply(422, {'code': 'invalid_input'})
+                return self.reply(422, {'code': 'invalid_request'})
             if not row:
                 return self.reply(404, {'code': 'skill_not_found'})
         if create is not None and (create != '*' or match is not None):
@@ -134,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError
                 data[key] = data[key].strip()
         except ValueError:
-            return self.reply(422, {'code': 'invalid_input'})
+            return self.reply(422, {'code': 'invalid_request'})
         if not row:
             row = rows[name] = dict(id=uuid4().hex, name=name, revision=0, read_only=False)
         if row.get('spec') != data:
@@ -149,6 +152,7 @@ def server(port):
     app.rows = {'from-repo': dict(name='from-repo', id='fixture-id', revision=1, read_only=True,
                                   spec=dict(description='Repository example', body='Edit in Git.'))}
     app.runs = {}
+    app.inputs = {}
     return app
 
 

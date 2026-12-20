@@ -4,10 +4,11 @@ import json
 import os
 from copy import deepcopy
 from urllib.parse import urlsplit
+from urllib.request import build_opener
 from uuid import uuid4
 
 from bonez_workspace import Bonez, BonezMCP
-from parity import ts
+from parity import NoRedirect, ts
 
 
 def operation(mcp, tool, **args):
@@ -50,13 +51,14 @@ def main():
     client, mcp = Bonez(), BonezMCP()
     name = 'factory-' + uuid4().hex[:12]
     print('Disposable factory:', name, flush=True)
-    skill = client.workspace.skills.create(name, description='Review a proposal', body='Identify its owner and risks.')
+    marker = 'Identify the owner of review ' + uuid4().hex
+    skill = client.workspace.skills.create(name, description='Review a proposal', body=marker)
     assert operation(mcp, 'get_skill', scope='org', name=name)['body'] == skill.spec['body']
     agent = dict(handle=name, display_name='Review bot', persona='Review the current proposal.',
-                 skills=[skill.id], rig={'mode': 'default'})
+                 skills=[skill.name], rig={'mode': 'default'})
     operation(mcp, 'create_agent', **agent, dry_run=True)
     operation(mcp, 'create_agent', **agent, request_id=uuid4().hex)
-    assert skill.id in operation(mcp, 'get_agent', handle=name)['skills']
+    assert skill.name in operation(mcp, 'get_agent', handle=name)['skills']
     print('PASS skill → agent with default rig')
     spec = definition(name, name)
     assert operation(mcp, 'create_loop', spec=spec, dry_run=True)['valid']
@@ -78,6 +80,16 @@ def main():
         result = client.runtime.runs.wait(run.id, timeout=120)
         assert result.status == 'succeeded' and any(step.handoff for step in result.steps), result.status
         assert operation(mcp, 'get_loop_run', flow_run_id=run.id)['steps']
+        recorder = os.environ.get('BONEZ_TEST_MODEL_ORIGIN')
+        if recorder:
+            assert urlsplit(recorder).hostname == '127.0.0.1'
+            with build_opener(NoRedirect).open(recorder + '/debug/requests?script=lab-one-step.step&tool=submit_result', timeout=10) as res:
+                requests = json.load(res)['requests']
+            assert any(marker in req.get('system_text', '') or any(marker in msg.get('text', '')
+                       for msg in req.get('messages', [])) for req in requests), 'Skill missing from model instructions'
+            print('PASS unique skill body reached model input')
+        else:
+            print('SKIP model input evidence: no local test recorder')
         print('PASS embedded invocation, TS retry and MCP evidence')
     finally:
         operation(mcp, 'retire_loop', name=name, request_id=uuid4().hex)

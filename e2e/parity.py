@@ -8,16 +8,21 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 from bonez_workspace import ApiError, Bonez
 
 
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def get(path):
     req = Request(os.environ['BONEZ_URL'].rstrip('/') + '/api/v1alpha1/' + path,
                   headers={'Authorization': 'Bearer ' + os.environ['BONEZ_TOKEN']})
-    with urlopen(req, timeout=15) as result:
+    with build_opener(NoRedirect).open(req, timeout=15) as result:
         return json.load(result), result.headers.get('etag')
 
 
@@ -26,7 +31,7 @@ def ts(action, *args):
                                               text=True, timeout=60))
 
 
-def terraform(binary, skills, saved):
+def terraform(binary, skills, saved, api):
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         platform = json.loads(subprocess.check_output(['terraform', 'version', '-json']))['platform']
@@ -59,6 +64,32 @@ def terraform(binary, skills, saved):
         assert fresh.id == saved.id and fresh.spec == saved.spec
         tf('destroy', '-auto-approve')
         print('PASS Terraform import / no-op / SDK drift / reconcile / destroy')
+        if os.getenv('BONEZ_TEST_RIG') == '1':
+            rig = 'tf-' + uuid4().hex[:12]
+            path = {'rig_id': rig}
+            source = next(row for row in api.call('listRigs').data['items'] if row['ready'])
+            routing = api.call('getRig', path={'rig_id': source['id']}).data['spec']['main']['model']
+            spec = {'name': 'Terraform review', 'main': {'model': routing, 'timeout_seconds': 60, 'on_unavailable': 'stop'}}
+            api.call('putRig', path=path, headers={'if-none-match': '*'}, body=spec)
+            config_doc = json.loads((root / 'main.tf.json').read_text())
+            config_doc['resource'] = {'bonez_rig': {'review': {'rig_id': rig, 'spec_json': json.dumps(spec, sort_keys=True)}}}
+            (root / 'main.tf.json').write_text(json.dumps(config_doc))
+            tf('import', 'bonez_rig.review', rig)
+            tf('plan', '-detailed-exitcode')
+            current = api.call('getRig', path=path)
+            api.call('putRig', path=path, headers={'if-match': current.etag}, body=dict(spec, name='External edit'))
+            tf('plan', '-detailed-exitcode', expected=2)
+            tf('apply', '-auto-approve')
+            tf('plan', '-detailed-exitcode')
+            assert api.call('getRig', path=path).data['spec']['name'] == spec['name']
+            tf('destroy', '-auto-approve')
+            try:
+                api.call('getRig', path=path)
+            except ApiError as exc:
+                assert exc.status == 404 and exc.code == 'rig_not_found'
+            else:
+                raise AssertionError('destroyed rig still present')
+            print('PASS Terraform rig import / no-op / SDK drift / reconcile / destroy')
 
 
 def main():
@@ -86,7 +117,7 @@ def main():
     assert exported == {'name': name, 'spec': saved.spec}
     print('PASS shared skill + stale edit rejection: Python / TS / CLI / HTTP')
     if provider := os.getenv('BONEZ_TEST_PROVIDER'):
-        terraform(provider, skills, saved)
+        terraform(provider, skills, saved, client.api)
     else:
         skills.delete(saved)
         print('SKIP Terraform: BONEZ_TEST_PROVIDER unset')

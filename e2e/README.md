@@ -23,3 +23,24 @@ The test checks shared resource identity and conditional errors across Python, T
 `BONEZ_TEST_FACTORY=1 .venv/bin/python e2e/factory.py` is the stronger test for a **disposable local gateway**, not the HTTP mock. Set the two URLs to the same loopback origin, supply separate authorized workspace and MCP credentials for the same person, enable loops and use the local scripted `lab-one-step.step` model with an answer and a nonempty handoff. This example writes a new shared skill and agent and intentionally leaves them in the temporary org. It validates a manual loop, publishes it, changes it, restores the first definition as a new revision, runs it through Python, retries through TypeScript, verifies evidence through MCP and retires the loop. Each run uses unique names. Never run this with customer data or paid inference.
 
 This example uses the **public MCP** operation contract through the SDK for authoring, not a promise of typed HTTP methods for loop publication. The runtime goes through the alpha HTTP API. The test stops on pending approval and does not approve for the user. The default rig and credentials must already be configured.
+
+Set `BONEZ_TEST_MODEL_ORIGIN` to the loopback test recorder to require proof of the unique skill body in the model input. Set `BONEZ_TEST_RIG=1` for the additional real rig import, drift, reconcile and destroy in `parity.py`.
+
+## Versioned API through both installed clients
+
+Use the wheel and npm tarball generated from this `openapi.json`. The URL must name the disposable gateway at `127.0.0.1`. Set `BONEZ_TEST=1`. The denial test supplies its own invalid bearer. Positive journeys use `BONEZ_TOKEN` (test admin) and `BONEZ_OTHER_TOKEN` (another member). They write real records. Run them only against seeded synthetic workspaces.
+
+```sh
+.venv/bin/python e2e/contract.py
+.venv/bin/python e2e/journeys.py workspace usage identity personal model
+.venv/bin/python e2e/journeys.py library rigs execution evidence operations
+.venv/bin/python e2e/journeys.py factory sessions integrations
+```
+
+- `workspace` uses `BONEZ_TARGET_TOKEN` for a clean second org. Without it this only checks same-org import. `identity` also checks cross-tenant access with this token. `usage` checks an expired trial when `BONEZ_QUOTA_TOKEN` is supplied.
+- `model` needs a repository. Set `BONEZ_TEST_REPO` to an indexed test repo with one skill, command and unscoped rule. `library` binds the approved video-review plugin. `execution` requires a template provider to run the check; enable `BONEZ_TEST_ENROLL=1` only for a test enrollment box. A skipped check is not a pass.
+- `evidence` reads row presence in the scoped `Sample shop (PostgreSQL)` fixture, table `shop.orders`. Set `BONEZ_TEST_CLOUD=1` to also require cloud discovery. `operations` uses a personal suggestion, a finding, and one fresh test recommendation per client (`BONEZ_TEST_SUGGESTION_PYTHON`, `BONEZ_TEST_SUGGESTION_TYPESCRIPT`).
+- `factory` exercises versioned HTTP authoring, trial, evaluation, deployment, rollback, output, cancellation and retirement. Set `BONEZ_TEST_APPROVER` to the other member ID to require a real denial. The fixture model scripts are `lab-one-step.step` (submit a nonempty result) and `sdk.session` (call `send_message` with `end_turn: true` and `task_status: completed`); set `BONEZ_TEST_SCRIPTED=1` to select the session script.
+- `integrations` needs a disposable signed webhook connection. Supply `BONEZ_TEST_HOOK_REF`, `BONEZ_TEST_HOOK_URL` (loopback receiver) and `BONEZ_TEST_HOOK_SECRET` from the fixture owner. The test pins the approved Microsoft Learn MCP search, verifies tamper refusal and deduplication, waits for completion and revokes its grant. Retire the fixture connection after testing.
+
+The loopback fixture in `testkit/` is deliberately too small for these journeys. A package smoke test is not a substitute for an authorized run against the service.

@@ -9,6 +9,10 @@ This is the **distribution contract** for clients and automation. [OpenAPI](open
 
 The contract separates durable **resources** from **actions**. A plan or refresh must never start a run. A successful start acknowledges a run, not the outcome of that run. Use the `terminal` field to stop waiting and inspect `status` before treating it as success.
 
+The private `0.1.0-alpha.2` export has **97 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
+
+The standard bearer is a signed-in workspace session, subject to the workspace pilot and feature permissions. Pin requests with `X-Bonez-Expected-Org` after reading `getWorkspace`. A scoped service token is valid **only** for `getServiceSkill` and never for unattended loop starts. Keep token issuance and runner enrollment responses out of logs, state files and Git.
+
 ### Try the interface offline
 
 Python 3.10+ and curl are enough. From the root of this repo:

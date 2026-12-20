@@ -109,7 +109,7 @@ class Conformance(unittest.TestCase):
         self.request(400, 'PUT', path, SPEC, {**CREATE, 'If-Match': '"old"'}, code='invalid_precondition')
         self.request(422, 'DELETE', path)
         for invalid in ({}, dict(SPEC, body=' '), dict(SPEC, extra=True), dict(SPEC, description='x' * 1001)):
-            self.request(422, 'PUT', path, invalid, CREATE, code='invalid_input')
+            self.request(422, 'PUT', path, invalid, CREATE, code='invalid_request')
         self.request(404, 'GET', path)
 
     def test_run_replay_and_distinct_events(self):
@@ -130,6 +130,7 @@ class Conformance(unittest.TestCase):
         self.assertIn('handoff', run['steps'][0])
         replay, _ = self.request(202, 'POST', self.start, event)
         self.assertEqual(replay['id'], first['id'])
+        self.request(409, 'POST', self.start, dict(event, input={'changed': True}), code='idempotency_conflict')
         other, _ = self.request(202, 'POST', self.start, dict(event, request_id='event-2'))
         self.assertNotEqual(other['id'], first['id'])
         second, _ = self.request(200, 'GET', '/runs/' + other['id'])
@@ -140,12 +141,12 @@ class Conformance(unittest.TestCase):
     def test_run_guards(self):
         event = {'request_id': 'event-3'}
         self.request(401, 'POST', self.start, event, token='bad-token', code='unauthenticated')
-        self.request(403, 'POST', self.start, event, token=READER, code='forbidden')
+        self.request(403, 'POST', self.start, event, token=READER, code='not_allowed')
         self.request(404, 'POST', '/loops/missing/runs', event, code='loop_not_found')
-        self.request(404, 'GET', '/runs/missing', code='run_not_found')
+        self.request(404, 'GET', '/runs/missing', code='flow_run_not_found')
         for invalid in ([], {}, {'request_id': 3}, {'request_id': ' '}, dict(event, extra=True),
                         dict(event, input=None), dict(event, input=[])):
-            self.request(422, 'POST', self.start, invalid, code='invalid_input')
+            self.request(422, 'POST', self.start, invalid, code='invalid_request')
 
 
 if __name__ == '__main__':
