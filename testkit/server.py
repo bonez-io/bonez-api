@@ -4,10 +4,20 @@ import json
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import urlsplit, parse_qs
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 
 LOOP = 'demo-review'
+INVENTORY = {
+    'workspace': {'id': 'example', 'slug': 'example'},
+    'agents': {'items': [{'handle': 'reviewer', 'display_name': 'Reviewer', 'version': 1}], 'next_cursor': None},
+    'loops': {'items': [{'name': LOOP, 'revision': 1, 'state': 'active'}], 'next_cursor': None},
+    'rigs': {'items': [{'id': 'default', 'name': 'Standard', 'builtin': True, 'ready': True}]},
+    'plugins': {'items': [{'name': 'review', 'active': True, 'version_count': 1}]},
+    'runners': {'items': [{'id': 'runner1', 'name': 'Runner', 'tag': 'build', 'status': 'online'}]},
+    'environments': {'items': [{'name': 'dev', 'state': 'ready', 'enabled': True, 'shared': True}]},
+}
 
 
 def etag(row):
@@ -48,6 +58,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != 'GET' and auth != 'Bearer fixture-admin':
             return self.reply(403, {'code': 'forbidden'})
 
+        parts = urlsplit(self.path)
+        resource = parts.path.removeprefix('/api/v1alpha1/')
+        if self.command == 'GET' and resource in INVENTORY:
+            if resource in ('agents', 'loops') and parse_qs(parts.query).get('cursor'):
+                return self.reply(200, {'items': [], 'next_cursor': None})
+            return self.reply(200, INVENTORY[resource])
         skill = re.fullmatch('/api/v1alpha1/skills/([a-z0-9][a-z0-9_-]{0,63})', self.path)
         if skill and self.command in ('GET', 'PUT', 'DELETE'):
             return self.skill(skill[1])
@@ -69,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = self.read_object()
             request_id = data.get('request_id')
-            if not isinstance(request_id, str) or not request_id.strip():
+            if not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', request_id):
                 raise ValueError
             if data.keys() - {'request_id', 'input'} or not isinstance(data.get('input', {}), dict):
                 raise ValueError

@@ -1,0 +1,18 @@
+name: Workspace contract
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install openapi-spec-validator==0.7.2
+      - run: openapi-spec-validator openapi.json
+      - run: python check_contract.py
+      - run: python -m unittest discover -s testkit -v

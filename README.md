@@ -1,2 +1,46 @@
-# bonez-api
-Versioned Bonez API contracts, fixtures and cross-client conformance
+# Bonez API · Build with Bonez and embed Bonez
+
+This is the **distribution contract** for clients and automation. [OpenAPI](openapi.json) describes the alpha HTTP interface. It is an allowlisted export, not the server source or an installation of a Bonez workspace. No live credentials are required to develop a client.
+
+| Journey | First round trip | Next |
+|---|---|---|
+| **Build with Bonez** | Author a shared skill, read back its revision, detect drift, update or delete conditionally. | Import and deploy a versioned agent, rig, environment and loop. |
+| **Embed Bonez into a product** | A backend starts an existing manual loop, repeats a request after simulated transport loss, then observes the same run to a terminal state. | Structured outputs, cancellation, signed callbacks, approvals and event delivery. |
+
+The contract separates durable **resources** from **actions**. A plan or refresh must never start a run. A successful start acknowledges a run, not the outcome of that run. Use the `terminal` field to stop waiting and inspect `status` before treating it as success.
+
+### Try the interface offline
+
+Python 3.10+ and curl are enough. From the root of this repo:
+
+```sh
+python3 testkit/server.py 8787
+```
+
+In a second terminal:
+
+```sh
+export BONEZ_URL=http://127.0.0.1:8787 BONEZ_TOKEN=fixture-admin
+curl -i -X PUT "$BONEZ_URL/api/v1alpha1/skills/review" \
+  -H "Authorization: Bearer $BONEZ_TOKEN" -H 'If-None-Match: *' -H 'Content-Type: application/json' \
+  -d '{"description":"Review a change","body":"Check its tests."}'
+curl -i "$BONEZ_URL/api/v1alpha1/skills/review" -H "Authorization: Bearer $BONEZ_TOKEN"
+curl -i "$BONEZ_URL/api/v1alpha1/loops/demo-review/runs" \
+  -H "Authorization: Bearer $BONEZ_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"request_id":"example-001","input":{}}'
+```
+
+Use the returned run ID for `GET /api/v1alpha1/runs/{id}`. The fixture loop is preconfigured; it does not execute a real agent. An actual workspace must already contain the loop and the caller must be authorized. The alpha accepts workspace bearer authentication, **not** a general MCP key. Never send live credentials to a fixture.
+
+### Rules every client must implement
+
+* Use the workspace implied by the bearer. No org identifier in the payload. Maintain credential isolation between configurations. Do not log bodies, tokens, or raw authentication responses.
+* Skill names are stable addresses. The returned ID distinguishes a replacement from an update. `If-None-Match: *` creates. Send the exact quoted ETag from the previous GET as `If-Match` to replace or delete. A stale write returns 412; inspect and re-plan, never silently acquire the latest tag and overwrite. A missing resource is distinct from a forbidden read. An unchanged spec must not bump the revision. Repository-backed resources are read-only.
+* On ambiguous run start, reuse the **same request ID and inputs**. Do not issue a new request ID on timeout. A client timeout stops waiting, not the job. Bound waits and support caller cancellation. Treat response fields as extensible. Do not parse human-readable content to recover state.
+* Terraform owns durable desired state only. Use explicit import. Do not store credentials or continuously changing run history. The same definition must lead to an empty second plan. Verify import, external edits, stale saved plan, read-only ownership, recreation and destroy.
+
+### Verification and releases
+
+`python3 check_contract.py` checks the exported routes against [the capability ledger](capabilities.json) and reports SDK gaps relative to named MCP actions. `python3 check_contract.py --release` additionally fails on unresolved coverage. This inventory is a starting point, not UI parity certification. For package tests see [the E2E runner](e2e/README.md). Local fixture success never satisfies the live release gate.
+
+The API version, resource revision, client release and Terraform state version are independent. Additive response fields are supported. Changing a required argument, permission, default, meaning, deletion behavior or existing type requires a migration review and parallel version. Release the reviewed contract before updating clients, pin it in client builds, and test the previous supported package against the new service. Supply only synthetic data and schemas in contributor jobs. Live acceptance belongs in trusted CI with temporary workspace credentials.
