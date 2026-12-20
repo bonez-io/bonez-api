@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { Bonez, BonezMCP, ApiError } from '@bonez-io/sdk'
+import { Bonez, BonezMCP, ApiError, RunTimeoutError } from '@bonez-io/sdk'
 
 const client = new Bonez({url: process.env.BONEZ_URL, token: process.env.BONEZ_TOKEN})
 const [action, name, key, etag] = process.argv.slice(2)
@@ -23,6 +23,11 @@ if (action === 'inventory') {
   assert.equal(current.id, key)
   assert.equal(current.etag, etag)
   console.log(JSON.stringify(await skills.update(current, {...current.spec, body: 'Check the dependencies.'})))
+} else if (action === 'timeout') {
+  await assert.rejects(client.runtime.runs.wait(name, {timeoutMs: 1000}), RunTimeoutError)
+  const run = await client.runtime.runs.get(name)
+  assert.equal(run.terminal, false)
+  console.log(JSON.stringify({id: run.id}))
 } else if (action === 'retry') {
   console.log(JSON.stringify(await client.runtime.loops.run(name, {requestId: key, input: {}})))
 } else {

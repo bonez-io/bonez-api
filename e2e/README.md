@@ -44,3 +44,15 @@ Use the wheel and npm tarball generated from this `openapi.json`. The URL must n
 - `integrations` needs a disposable signed webhook connection. Supply `BONEZ_TEST_HOOK_REF`, `BONEZ_TEST_HOOK_URL` (loopback receiver) and `BONEZ_TEST_HOOK_SECRET` from the fixture owner. The test pins the approved Microsoft Learn MCP search, verifies tamper refusal and deduplication, waits for completion and revokes its grant. Retire the fixture connection after testing.
 
 The loopback fixture in `testkit/` is deliberately too small for these journeys. A package smoke test is not a substitute for an authorized run against the service.
+
+## Adoption, cross-interface checks and the failure handler
+
+Use the installed clients above on a trusted disposable server, with `BONEZ_TEST=1` and both origins set to the same loopback gateway. Use the same signed-in person on HTTP and MCP. A personal MCP key does not have the same retry identity. The fixture owner supplies these inputs; contributors need no backend source or production credentials.
+
+| Command | Fixture and assertions |
+| --- | --- |
+| `.venv/bin/python e2e/adopt.py` | Set `BONEZ_TEST_UI_RECEIPT` to the browser's new organization skill (`id`, `name`, `version`, `description`, `body`), `BONEZ_TEST_REPO_SKILL` to a separate Git-managed entry and `BONEZ_TEST_PROVIDER` to a trusted binary. Checks CLI export, identity through MCP/HTTP, read-only refusal, real import, no-op, TypeScript drift, stale saved plan (412), winning ETag, reconciliation and destruction. Consumes the fresh `migration-` receipt once. |
+| `.venv/bin/python e2e/surfaces.py --out proof.json` | Set `BONEZ_TEST_SCRIPTED=1`, `BONEZ_OTHER_TOKEN`, `BONEZ_TEST_APPROVER`, `BONEZ_TEST_REPO`, `BONEZ_TEST_HISTORY_LOOP` and `BONEZ_TEST_EVENT_ID`. The last two name a published webhook loop and a matching event logged **before** activation. Runs all advertised tools, including both actor roles, cross-transport retries and three historical trials. `--cases skills memories sessions loops history` selects individual cases. A subset cannot prove full coverage. |
+| `.venv/bin/python e2e/failure_factory.py` | Requires the same synthetic repository, `BONEZ_TEST_SCRIPTED=1`, `BONEZ_TEST_SCRIPTED_MODEL` (explicit fake model route), `BONEZ_TEST_MODEL_ORIGIN` and the sample PostgreSQL database. Creates pinned resources from `failure-factory.json`, checks a second plan, applies one exact-linked source record and starts a manual investigation after readback. The second handler recovers by delivery ID alone. Checks the recorded model input and the same terminal result via TypeScript, Python and direct HTTP. |
+
+These tests leave synthetic agents, environment recipes, personal skills, records and history in the disposable workspace. A scheduled or customer deployment must never use these fixtures. [Evidence and remaining gates](acceptance.md).

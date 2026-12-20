@@ -2,10 +2,10 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -48,15 +48,31 @@ def terraform(binary, skills, saved, api):
         env = {k: v for k, v in os.environ.items() if not k.startswith('TF_')}
         env.update(TF_CLI_CONFIG_FILE=str(config), TF_INPUT='0', CHECKPOINT_DISABLE='1')
 
-        def tf(*args, expected=0):
-            result = subprocess.run(['terraform', *args], env=env, cwd=root, stdout=subprocess.PIPE, timeout=90)
+        def tf(*args, expected=0, diagnostic=None):
+            result = subprocess.run(['terraform', *args], check=False, env=env, cwd=root, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, timeout=90)
             if result.returncode != expected:
                 raise RuntimeError(f'terraform {args[0]} returned {result.returncode} instead of {expected}')
+            if diagnostic and diagnostic not in result.stdout:
+                raise RuntimeError(f'terraform {args[0]} failed without the expected diagnostic: {diagnostic}')
 
         tf('init')
         tf('import', 'bonez_skill.parity', saved.name)
         tf('plan', '-detailed-exitcode')
-        skills.update(saved, description='External edit', body='Check changed requirements.')
+        if os.getenv('BONEZ_TEST_UI_RECEIPT'):
+            config_file = root / 'main.tf.json'
+            original = config_file.read_text()
+            planned = json.loads(original)
+            planned['resource']['bonez_skill']['parity']['description'] = 'Planned in Terraform'
+            config_file.write_text(json.dumps(planned))
+            tf('plan', '-out=stale.tfplan')
+            edited = ts('edit', saved.name, saved.id, saved.etag)
+            tf('apply', '-no-color', 'stale.tfplan', expected=1, diagnostic='412')
+            assert skills.get(saved.name).etag == edited['etag'] != saved.etag
+            config_file.write_text(original)
+            print('PASS saved Terraform plan rejected after TypeScript update; Python verified the winning edit')
+        else:
+            skills.update(saved, description='External edit', body='Check changed requirements.')
         tf('plan', '-detailed-exitcode', expected=2)
         tf('apply', '-auto-approve')
         tf('plan', '-detailed-exitcode')

@@ -30,6 +30,8 @@ if args.mcp_names:
 known = {k for k, v in tools.items() if v in ledger['http'].values()}
 if not set(ledger['partial']) <= known or any(v and k not in known for k, v in tools.items()):
     raise SystemExit('Invalid MCP mapping')
+if set(ledger['unmapped']) != set(tools) - known or not all(ledger['unmapped'].values()):
+    raise SystemExit('Every unmapped public MCP operation needs its own reason')
 print(f'{len(ids)} HTTP operations; {len(known)}/{len(tools)} MCP names overlap, '
       f'{len(ledger["partial"])} partial. Mapping is not behavioral evidence.')
 if args.release and (not args.mcp_names or not tools or len(known) != len(tools) or ledger['partial'] or ledger['release_gaps']):

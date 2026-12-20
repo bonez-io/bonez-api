@@ -1,0 +1,8 @@
+{
+  "skill": {"description": "Investigate a failed check.", "body": "Report the failed release and owner. Do not write to the repository."},
+  "rig": {"name": "Failure triage", "main": {"timeout_seconds": 120, "on_unavailable": "stop"}},
+  "environment": {"ref": "main", "test": "readme"},
+  "agent": {"display_name": "Failure investigator", "persona": "Investigate one failed check."},
+  "loop": {"display_name": "Failed check", "description": "Investigate an observed failure using its committed record."},
+  "input": {"type": "object", "additionalProperties": false, "required": ["failure", "record"], "properties": {"failure": {"type": "string"}, "record": {"type": "string"}}}
+}
