@@ -138,6 +138,15 @@ class Conformance(unittest.TestCase):
         self.assertEqual(self.request(200, 'GET', path, token=READER)[0], run)
         self.request(202, 'POST', self.start, {'request_id': 'no-input'})
 
+    def test_workspace_pin_refuses_writes_before_recording_a_request(self):
+        pin = {'X-Bonez-Expected-Org': 'example'}
+        wrong = {'X-Bonez-Expected-Org': 'another-workspace'}
+        self.request(409, 'PUT', '/skills/pinned', SPEC, CREATE | wrong, code='org_changed')
+        self.request(404, 'GET', '/skills/pinned', headers=pin, code='skill_not_found')
+        event = {'request_id': 'pin-test', 'input': {'change': 1}}
+        self.request(409, 'POST', self.start, event, wrong, code='org_changed')
+        self.request(202, 'POST', self.start, dict(event, input={'change': 2}), pin)
+
     def test_run_guards(self):
         event = {'request_id': 'event-3'}
         self.request(401, 'POST', self.start, event, token='bad-token', code='unauthenticated')

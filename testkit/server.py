@@ -55,6 +55,9 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get('Authorization')
         if auth not in ('Bearer fixture-admin', 'Bearer fixture-reader'):
             return self.reply(401, {'code': 'unauthenticated'})
+        expected = self.headers.get_all('X-Bonez-Expected-Org')
+        if expected is not None and expected != [INVENTORY['workspace']['id']]:
+            return self.reply(409, {'code': 'org_changed'})
         if self.command != 'GET' and auth != 'Bearer fixture-admin':
             return self.reply(403, {'code': 'not_allowed' if self.path.endswith('/runs') else 'forbidden'})
 

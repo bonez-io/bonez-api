@@ -29,6 +29,7 @@ For interactive testing, `python3 testkit/server.py 8787` keeps the workspace al
 
 `conformance.py` exercises these paths over HTTP without importing the fixture or an SDK. Prefix paths with `/api/v1alpha1` and send `Authorization: Bearer <token>`. `fixture-reader` can read but receives `403` on writes and starts. Missing or unknown credentials return `401`.
 
+* **Workspace:** `GET /workspace` returns `id` and `slug` set to `example`. Send `X-Bonez-Expected-Org: example` to pin this workspace. A different ID returns `409 org_changed` before any write.
 * **Skills:** `PUT /skills/{name}` with `If-None-Match: *` and `{"description":"Review","body":"Check the tests."}` creates the skill. `GET` and successful `PUT` return `200`, the stored spec, identity, revision, ownership flag and a quoted `ETag` header. Send that exact tag in `If-Match` for replacement or `DELETE` (`204`). Trimming alone preserves the revision and tag.
 * **Conflicts:** a duplicate create or stale update/delete returns `412`. Deleting and recreating the same name gives it a new ID, so a saved plan still fails even at the same revision. The seeded `from-repo` skill has `read_only: true`; a write with its current tag returns `409`.
 * **Runs:** `POST /loops/demo-review/runs` with `{"request_id":"event-1","input":{"change":7}}` returns `202` and `{"id":"…"}`. `input` is optional and must be an object if supplied. Retry the same event with the same request ID and input to recover its original run. Use a distinct request ID for a new event. Treat IDs as opaque.

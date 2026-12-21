@@ -13,6 +13,12 @@ CHECK = Path(__file__).resolve().with_name('check.py')
 
 
 class Runner(unittest.TestCase):
+    def test_quickstart(self):
+        result = subprocess.check_output([sys.executable, CHECK, sys.executable, CHECK.with_name('quickstart.py')],
+                                         text=True, timeout=15)
+        self.assertIn('revision 1 -> 2', result)
+        self.assertIn('Result: Review complete.', result)
+
     def test_default_conformance_suite(self):
         subprocess.run([sys.executable, CHECK], check=True, timeout=15)
 

@@ -20,6 +20,18 @@ The test checks shared resource identity and conditional errors across Python, T
 
 ## Build, version and embed one factory
 
+### Investigate a failed check
+
+Use this path when your pilot host has set up a disposable gateway. For a first run on your own machine, use the [standalone quickstart](../README.md#first-run) instead. The small test server cannot deploy a factory.
+
+1. Install the two SDKs as above. Ask the host for the local gateway origin (`BONEZ_URL`), your signed-in test admin session (`BONEZ_TOKEN`), workspace ID (`BONEZ_EXPECTED_ORG`), indexed repository (`BONEZ_TEST_REPO`), scripted model ID (`BONEZ_TEST_SCRIPTED_MODEL`) and local recorder origin (`BONEZ_TEST_MODEL_ORIGIN`). The gateway and recorder must be on `127.0.0.1`. The lab needs the `lab-one-step.step` script and the sample PostgreSQL shop. Keep the token out of files and shell history.
+2. Read [the definition](failure-factory.json), then run `BONEZ_TEST=1 BONEZ_TEST_SCRIPTED=1 .venv/bin/python e2e/failure_factory.py` from the API root. Use normal Python with assertions enabled.
+3. Expect an empty second plan, a detected change to the skill and rig, an inactive import, and a final JSON receipt with `status: succeeded`. A duplicate delivery within that invocation must recover the same record and run. Running the program again creates a **new** factory and event.
+
+The [handler](failure_factory.py) reads a table-presence result and passes only its resource ID into the investigation. On success it retires both loops. The lab retains the agent definitions, skill, rig, environment, record and history; have the host reset the disposable workspace after the exercise.
+
+### Author through MCP
+
 `BONEZ_TEST_FACTORY=1 .venv/bin/python e2e/factory.py` is the stronger test for a **disposable local gateway**, not the HTTP mock. Set the two URLs to the same loopback origin, supply separate authorized workspace and MCP credentials for the same person, enable loops and use the local scripted `lab-one-step.step` model with an answer and a nonempty handoff. This example writes a new shared skill and agent and intentionally leaves them in the temporary org. It validates a manual loop, publishes it, changes it, restores the first definition as a new revision, runs it through Python, retries through TypeScript, verifies evidence through MCP and retires the loop. Each run uses unique names. Never run this with customer data or paid inference.
 
 This example uses the **public MCP** operation contract through the SDK for authoring, not a promise of typed HTTP methods for loop publication. The runtime goes through the alpha HTTP API. The test stops on pending approval and does not approve for the user. The default rig and credentials must already be configured.

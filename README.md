@@ -1,6 +1,25 @@
 # Bonez API · Build with Bonez and embed Bonez
 
-This is the **distribution contract** for clients and automation. [OpenAPI](openapi.json) describes the alpha HTTP interface. It is an allowlisted export, not the server source or an installation of a Bonez workspace. No live credentials are required to develop a client.
+Create reusable instructions for an agent, or start a review from your application and recover the same result after a retry. This private alpha includes the [HTTP contract](openapi.json) and a [local test workspace](testkit/README.md). You don't need an account or server code to start.
+
+## First run
+
+From this checkout, use Python 3.10+ and the standard library:
+
+```sh
+python3 testkit/check.py python3 testkit/quickstart.py
+```
+
+```text
+Workspace: example
+Skill: revision 1 -> 2; stale edit refused (412)
+Run: same ID on retry; changed input refused (409)
+Result: Review complete.
+```
+
+[Read the HTTP requests](testkit/quickstart.py) or try the [interactive example](#try-the-interface-offline). The local loop is preconfigured and independent of the skill. It simulates a review without calling a model. `python3 testkit/check.py <command> [args...]` runs a client with temporary fixture settings and stops the server automatically. Each invocation starts clean.
+
+## Choose a workflow
 
 | Journey | First round trip | Next |
 |---|---|---|
