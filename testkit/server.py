@@ -104,7 +104,7 @@ class Handler(BaseHTTPRequestHandler):
             self.server.runs[run_id] = {
                 'id': run_id, 'status': 'succeeded', 'terminal': True,
                 'steps': [{'node_id': 'review', 'state': 'succeeded',
-                           'handoff': {'summary': 'Review complete.'}}],
+                           'handoff': 'Review complete.'}],
             }
         return self.reply(202, {'id': run_id})
 

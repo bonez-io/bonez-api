@@ -1,10 +1,64 @@
 # Bonez API · Build with Bonez and embed Bonez
 
-Create reusable instructions for an agent, or start a review from your application and recover the same result after a retry. This private alpha includes the [HTTP contract](openapi.json) and a [local test workspace](testkit/README.md). You don't need an account or server code to start.
+Use this repository to sign in, check your workspace, and publish a review workflow. It also contains the [HTTP contract](openapi.json) and [contributor testkit](testkit/README.md).
 
-## First run
+## Connect to your workspace
 
-From this checkout, use Python 3.10+ and the standard library:
+Private alpha: ask your pilot contact for an enrolled sandbox, its HTTPS gateway origin and organization ID. Use your own Bonez administrator account and Python 3.10+. Replace the two values below. Run from this checkout in a shell with tracing off.
+
+```sh
+export BONEZ_URL='https://your-gateway.example'
+export BONEZ_EXPECTED_ORG='your-workspace-id'
+BONEZ_TOKEN=$(python3 auth.py issue read) && export BONEZ_TOKEN
+python3 auth.py whoami
+```
+
+Open the printed link and verify the code in your browser. Expect your workspace ID and slug. The helper keeps your login in memory and returns only the new personal key to the shell. Keep it server-side. A 404 can mean the gateway release or enrollment is pending. A 409 means the selected workspace differs: stop and check the ID.
+
+| Scope | Use it for |
+| --- | --- |
+| `read` | Workspace inventory, skills and rigs |
+| `terraform` | Read access plus shared skill and rig writes, including delete |
+| `factory` | Terraform access plus authoring agents, deploying manual loops, running and retiring eligible loops |
+| `run --loop NAME` | Check workspace identity, start one loop you own and read only this key’s runs |
+
+Use `python3 auth.py list` to see active keys and `python3 auth.py revoke KEY_ID` to revoke one. Both prompt for sign-in. `unset BONEZ_TOKEN` removes the local variable only. Keys expire after 24 hours. Issuing another does not revoke the previous one. Retry a run with the same key, request ID and inputs; another key cannot recover its result. Check Loops before resubmitting if the key expires. The [contract](openapi.json) lists eligible scopes under `x-bonez-key-scopes`. Other operations require a personal session or their designated service grant.
+
+## Publish a review workflow
+
+Use a sandbox with Loops enabled and a working default model, or set `BONEZ_RIG` to a ready model configuration ID. Install the [Python SDK](https://github.com/bonez-io/bonez-sdk-python) from a sibling checkout. Pick an unused name. These writes persist.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install ../bonez-sdk-python/workspace
+export BONEZ_LOOP=proposal-review
+BONEZ_TOKEN=$(python auth.py issue factory) && export BONEZ_TOKEN
+python review.py publish
+```
+
+[The script](review.py) creates a skill and agent, validates a manual workflow, publishes its first revision and activates it. Wait for `Ready:`. If it stops early, inspect the last printed resource in Library or Loops before making more changes. Starting the loop uses your configured model and may incur costs.
+
+```sh
+BONEZ_TOKEN=$(python auth.py issue run --loop "$BONEZ_LOOP") && export BONEZ_TOKEN
+python - <<'PY2'
+import os
+from bonez_workspace import Bonez
+runtime = Bonez(expected_org=os.environ['BONEZ_EXPECTED_ORG']).runtime
+run = runtime.loops.run(os.environ['BONEZ_LOOP'], request_id='proposal-1', input={})
+print(run.id, flush=True)
+result = runtime.runs.wait(run.id, timeout=90)
+if result.status != 'succeeded':
+    raise SystemExit(result.status)
+print(next(step.handoff for step in result.steps if step.node_id == 'review'))
+PY2
+```
+
+A timeout stops the wait, not the run. Repeat only the Python block to recover it. To stop new starts, issue a `factory` key again and run `python review.py retire`. This targets revision 1. The skill, agent and history remain. Revoke the exercise keys by ID when done.
+
+## Contributor tests
+
+For an isolated HTTP simulation, run:
 
 ```sh
 python3 testkit/check.py python3 testkit/quickstart.py
@@ -28,7 +82,7 @@ Result: Review complete.
 
 The contract separates durable **resources** from **actions**. A plan or refresh must never start a run. A successful start acknowledges a run, not the outcome of that run. Use the `terminal` field to stop waiting and inspect `status` before treating it as success.
 
-The private `0.1.0-alpha.4` export has **97 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
+The private `0.1.0-alpha.5` export has **97 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
 
 Upgrading from alpha.3? `deleteRig` now declares the existing `If-Match` requirement. Supply the exact quoted ETag from `getRig`. Both rig writes document precondition errors: `400` for ambiguous conditions, `428` for a missing condition and `412` for stale state. Read and plan again on `412`.
 

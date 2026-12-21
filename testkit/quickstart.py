@@ -48,7 +48,7 @@ def main():
     result, _ = request('GET', 'runs/' + quote(replay['id'], safe=''), 200)
     if not result['terminal'] or result['status'] != 'succeeded':
         raise SystemExit('Expected the local review to finish successfully')
-    print('Result:', result['steps'][0]['handoff']['summary'])
+    print('Result:', result['steps'][0]['handoff'])
 
 
 if __name__ == '__main__':
