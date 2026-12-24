@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Black-box check using installed clients. No internal credentials or server imports."""
 
 import json

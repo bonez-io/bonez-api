@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Run each workflow through both installed SDKs on an isolated local workspace.
 
 No gateway source or nonpublic endpoints. Do not retry mutations here: a lost

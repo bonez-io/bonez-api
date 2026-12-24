@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Sign in once to a Bonez pilot workspace, then print short-lived scoped keys. Python 3.10+, standard library only."""
 
 import argparse

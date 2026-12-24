@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """auth.py client commands, run against the in-memory fixture over real HTTP. Only fault injection is patched."""
 
 import http.server

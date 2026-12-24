@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Exercise the installed SDKs, independent of gateway implementation and internal fixtures.
 
 Use only a disposable local workspace. The negative suite sends a deliberately

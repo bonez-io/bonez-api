@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Bonez and contributors
+// SPDX-License-Identifier: MPL-2.0
+
 import assert from 'node:assert/strict'
 import { Bonez, BonezMCP, ApiError, RunTimeoutError } from '@bonez-io/sdk'
 

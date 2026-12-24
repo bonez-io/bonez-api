@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """A customer-owned, stateless, read-only MCP tool for the Git revision of this checkout.
 
 Serve Streamable HTTP over an operator-mounted Unix socket, never a public port.

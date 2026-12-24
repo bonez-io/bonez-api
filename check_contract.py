@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Check every public route has a reviewed capability; don't count overlaps as parity."""
 
 import argparse

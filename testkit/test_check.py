@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Exercise the runner like an SDK checkout would, without importing the server."""
 
 import os

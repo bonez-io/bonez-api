@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Disposable, in-memory HTTP fixture for skills and loop runs."""
 
 import json
