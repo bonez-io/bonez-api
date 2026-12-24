@@ -24,6 +24,30 @@ Open the printed link and verify the code in your browser. Expect your workspace
 
 Use `python3 auth.py list` to see active keys and `python3 auth.py revoke KEY_ID` to revoke one. Both prompt for sign-in. `unset BONEZ_TOKEN` removes the local variable only. Keys expire after 24 hours. Issuing another does not revoke the previous one. Retry a run with the same key, request ID and inputs; another key cannot recover its result. Check Loops before resubmitting if the key expires. The [contract](openapi.json) lists eligible scopes under `x-bonez-key-scopes`. Other operations require a personal session or their designated service grant.
 
+## Sign in once (Terraform and scripts)
+
+Run `python3 auth.py login` once, with `BONEZ_URL` and `BONEZ_EXPECTED_ORG` set as above. Open the printed link and confirm the code. After that, each job or Terraform run gets a key without prompting:
+
+```sh
+BONEZ_TOKEN=$(python3 auth.py token --scope terraform) && export BONEZ_TOKEN
+```
+
+Turn off `set -x` (command tracing) before this line, and in CI mask the value as a secret. A traced shell prints the token. `token` refuses a terminal, so capture its output as shown.
+
+Use `--scope read` for the read-only key. Each key lasts 24 hours, and `token` renews it when less than an hour remains. Renewal uses the cached sign-in, so there is no prompt. While a sign-in is being renewed, Ctrl-C is held until that step finishes, which can take a minute or more if the gateway hangs.
+
+The Terraform provider's names are accepted as aliases: `BONEZ_BASE_URL` for `BONEZ_URL` and `BONEZ_WORKSPACE_ID` for `BONEZ_EXPECTED_ORG`. Set either name. If an alias disagrees with its partner, every command stops with an error until you fix it.
+
+The cache is `credentials.json` in `~/.config/bonez`, or in `BONEZ_CONFIG_DIR` or `$XDG_CONFIG_HOME/bonez` when set. The file must be 0600. The helper creates the directory as 0700 and refuses a directory that is writable by others (group or everyone). It never repairs either silently. The file holds your full sign-in, not only keys: a refresh token that the helper rotates on every use, plus the current 24-hour keys. Treat it like a password. Do not print, commit or sync it.
+
+While it holds the lock, the helper deletes leftover `credentials.json.<hex>.tmp` files. A hard kill can still leave one, so delete such a file by hand if you find one.
+
+The sign-in is expected to expire 30 days after login, or after 15 days without use. These limits are not confirmed for production. When `token` says the sign-in expired or was already used, run `python3 auth.py login` again. For any other renewal error, retry: the saved sign-in is kept. Do not copy the cache to another machine: the first renewal rotates the token and breaks the other copy. Sign in on each machine instead.
+
+`python3 auth.py login` replaces the local sign-in and revokes the keys it held. Do not rely on it, or on deleting the file, to end the old sign-in at the gateway. This helper cannot yet revoke a leaked sign-in, and the process for doing so is not settled. If the file may have leaked, use `python3 auth.py list` and `python3 auth.py revoke KEY_ID` to revoke its workspace keys, and tell your pilot contact. Revoking keys does not end the sign-in, which can still issue new ones.
+
+`login` and `token` need POSIX (`os.getuid` and `fcntl`). On Windows they stop with a clear error before touching the cache. `issue` still works there.
+
 ## Publish a review workflow
 
 Use a sandbox with Loops enabled and a working default model, or set `BONEZ_RIG` to a ready model configuration ID. Install the [Python SDK](https://github.com/bonez-io/bonez-sdk-python) from a sibling checkout. Pick an unused name. These writes persist.
