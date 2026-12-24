@@ -5,7 +5,9 @@
 
 import json
 import re
+import secrets
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlsplit, parse_qs
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -55,6 +57,8 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def dispatch(self):
+        if self.command == 'POST' and self.path == '/auth/device/token':
+            return self.refresh()
         auth = self.headers.get('Authorization')
         if auth not in ('Bearer fixture-admin', 'Bearer fixture-reader'):
             return self.reply(401, {'code': 'unauthenticated'})
@@ -66,6 +70,8 @@ class Handler(BaseHTTPRequestHandler):
 
         parts = urlsplit(self.path)
         resource = parts.path.removeprefix('/api/v1alpha1/')
+        if resource.startswith('service-accounts'):
+            return self.accounts(parts.path)
         if self.command == 'GET' and resource in INVENTORY:
             if resource in ('agents', 'loops') and parse_qs(parts.query).get('cursor'):
                 return self.reply(200, {'items': [], 'next_cursor': None})
@@ -86,6 +92,84 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply(404, {'code': 'unknown_path'})
 
     do_GET = do_PUT = do_DELETE = do_POST = dispatch
+
+    def refresh(self):
+        # The saved sign-in rotates on every use, as the gateway does. The fixture admin is the only signed-in user.
+        try:
+            data = self.read_object()
+        except ValueError:
+            return self.reply(422, {'error': 'invalid_request'})
+        if data.get('refresh_token') != self.server.refresh:
+            return self.reply(400, {'error': 'invalid_grant'})
+        self.server.refresh = f'fixture-refresh-{uuid4().hex}'
+        return self.reply(200, {'access_token': 'fixture-admin', 'token_type': 'Bearer', 'refresh_token': self.server.refresh})
+
+    def accounts(self, path):
+        # Admin only. A revoked account stays readable by ID, as the contract says; its secrets are gone.
+        if self.headers.get('Authorization') != 'Bearer fixture-admin':
+            return self.reply(403, {'code': 'forbidden'})
+        base = '/api/v1alpha1/service-accounts'
+        if path == base:
+            if self.command == 'GET':
+                return self.reply(200, {'items': [row for row in self.server.accounts.values() if row['revoked_at'] is None]})
+            return self.new_account()
+        found = re.fullmatch(base + r'/(svc_[0-9a-f]{32})(?:/(secrets)(?:/([0-9a-f]{32}))?)?', path)
+        if not found:
+            return self.reply(404, {'code': 'unknown_path'})
+        account, collection, secret = found[1], found[2], found[3]
+        row = self.server.accounts.get(account)
+        if row is None:
+            return self.reply(404, {'code': 'account_not_found'})
+        live = row['revoked_at'] is None
+        mine = [item for item in self.server.client_secrets.values() if item['account'] == account and not item['revoked']]
+        if collection is None:
+            if self.command == 'GET':
+                return self.reply(200, row)
+            if self.command == 'DELETE' and live:
+                row['revoked_at'] = time.time()
+                for item in mine:
+                    item['revoked'] = True
+                return self.reply(204)
+        elif not live:
+            return self.reply(404, {'code': 'account_not_found'})
+        elif secret is None:
+            if self.command == 'GET':
+                return self.reply(200, {'items': [{'id': item['id'], 'created_at': item['created_at']} for item in mine]})
+            if self.command == 'POST':
+                return self.new_secret(account, len(mine))
+        else:
+            item = self.server.client_secrets.get(secret)
+            if self.command == 'DELETE' and item and item['account'] == account and not item['revoked']:
+                item['revoked'] = True
+                return self.reply(204)
+        return self.reply(404, {'code': 'not_found'})
+
+    def new_account(self):
+        try:
+            data = self.read_object()
+            name, grant = data.get('name'), data.get('grant')
+            if (set(data) - {'name', 'grant', 'approval_policy'} or not {'name', 'grant', 'approval_policy'} <= set(data)
+                    or not isinstance(name, str) or not re.fullmatch(r'[a-z0-9][a-z0-9_-]{0,63}', name)
+                    or not isinstance(grant, dict) or set(grant) != {'capability'}
+                    or grant['capability'] not in ('workspace.read', 'workspace.terraform')
+                    or data['approval_policy'] not in ('preapproved', 'per_use')):
+                raise ValueError
+        except ValueError:
+            return self.reply(422, {'code': 'invalid_request'})
+        row = dict(id=f'svc_{uuid4().hex}', name=name, grant={'capability': grant['capability']},
+                   approval_policy=data['approval_policy'], org_id=INVENTORY['workspace']['id'], skill_id='',
+                   token_version=1, expires_at=None, approved_revision=None, revoked_at=None)
+        self.server.accounts[row['id']] = row
+        return self.reply(201, row)
+
+    def new_secret(self, account, active):
+        # At most two live secrets per account; the client secret is returned here once and never stored.
+        if active >= 2:
+            return self.reply(409, {'code': 'secret_limit'})
+        item = dict(id=uuid4().hex, account=account, created_at=time.time(), revoked=False)
+        self.server.client_secrets[item['id']] = item
+        return self.reply(201, {'id': item['id'], 'created_at': item['created_at'], 'client_id': account,
+                                'client_secret': secrets.token_urlsafe(32)})
 
     def start_run(self):
         try:
@@ -159,6 +243,9 @@ def server(port):
                                   spec=dict(description='Repository example', body='Edit in Git.'))}
     app.runs = {}
     app.inputs = {}
+    app.accounts = {}
+    app.client_secrets = {}
+    app.refresh = 'fixture-refresh-initial'
     return app
 
 

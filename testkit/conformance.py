@@ -160,6 +160,38 @@ class Conformance(unittest.TestCase):
                         dict(event, input=None), dict(event, input=[])):
             self.request(422, 'POST', self.start, invalid, code='invalid_request')
 
+    def test_service_account_lifecycle_and_secret_limit(self):
+        spec = {'name': 'terraform-ci', 'grant': {'capability': 'workspace.terraform'}, 'approval_policy': 'preapproved'}
+        self.request(401, 'GET', '/service-accounts', token=None, code='unauthenticated')
+        self.request(403, 'POST', '/service-accounts', spec, token=READER, code='forbidden')
+        self.request(422, 'POST', '/service-accounts', dict(spec, name='Bad Name'), code='invalid_request')
+        self.request(422, 'POST', '/service-accounts', dict(spec, vault_item_id='0' * 32), code='invalid_request')
+        self.request(422, 'POST', '/service-accounts', dict(spec, grant={'capability': 'skills.read', 'skill_name': 'review'}),
+                     code='invalid_request')
+        account, _ = self.request(201, 'POST', '/service-accounts', spec)
+        account_id = account['id']
+        self.assertRegex(account_id, r'^svc_[0-9a-f]{32}$')
+        self.assertEqual((account['name'], account['org_id'], account['grant']), ('terraform-ci', 'example', spec['grant']))
+        self.assertIsNone(account['revoked_at'])
+        listed, _ = self.request(200, 'GET', '/service-accounts')
+        self.assertIn(account, listed['items'])
+        base = f'/service-accounts/{account_id}/secrets'
+        issued, _ = self.request(201, 'POST', base)
+        self.assertEqual(issued['client_id'], account_id)
+        self.assertTrue(issued['client_secret'])
+        second, _ = self.request(201, 'POST', base)
+        self.request(409, 'POST', base, code='secret_limit')
+        rows, _ = self.request(200, 'GET', base)
+        self.assertEqual({row['id'] for row in rows['items']}, {issued['id'], second['id']})
+        self.assertNotIn('client_secret', str(rows))
+        self.request(204, 'DELETE', f'{base}/{issued["id"]}')
+        self.request(404, 'DELETE', f'{base}/{issued["id"]}')
+        self.request(204, 'DELETE', f'/service-accounts/{account_id}')
+        revoked, _ = self.request(200, 'GET', f'/service-accounts/{account_id}')
+        self.assertIsNotNone(revoked['revoked_at'])
+        self.request(404, 'POST', base)
+        self.request(404, 'GET', base)
+
 
 if __name__ == '__main__':
     unittest.main()

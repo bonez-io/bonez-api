@@ -42,11 +42,34 @@ The cache is `credentials.json` in `~/.config/bonez`, or in `BONEZ_CONFIG_DIR` o
 
 While it holds the lock, the helper deletes leftover `credentials.json.<hex>.tmp` files. A hard kill can still leave one, so delete such a file by hand if you find one.
 
-The sign-in is expected to expire 30 days after login, or after 15 days without use. These limits are not confirmed for production. When `token` says the sign-in expired or was already used, run `python3 auth.py login` again. For any other renewal error, retry: the saved sign-in is kept. Do not copy the cache to another machine: the first renewal rotates the token and breaks the other copy. Sign in on each machine instead.
+The sign-in is expected to expire 30 days after login, or after 15 days without use. These limits are not confirmed for production. When `token` says the sign-in expired or was already used, run `python3 auth.py login` again. For any other renewal error, retry: the saved sign-in is kept. If the reply was lost or the gateway answered with a 5xx error, retry right away, because the gateway may already have replaced the sign-in. The old one is expected to work for only about 30 more seconds (not confirmed for production). If the retry fails, run `login` again. Do not copy the cache to another machine: the first renewal rotates the token and breaks the other copy. Sign in on each machine instead.
 
 `python3 auth.py login` replaces the local sign-in and revokes the keys it held. Do not rely on it, or on deleting the file, to end the old sign-in at the gateway. This helper cannot yet revoke a leaked sign-in, and the process for doing so is not settled. If the file may have leaked, use `python3 auth.py list` and `python3 auth.py revoke KEY_ID` to revoke its workspace keys, and tell your pilot contact. Revoking keys does not end the sign-in, which can still issue new ones.
 
-`login` and `token` need POSIX (`os.getuid` and `fcntl`). On Windows they stop with a clear error before touching the cache. `issue` still works there.
+`login`, `token` and the `client` commands need POSIX (`os.getuid` and `fcntl`). On Windows they stop with a clear error before touching the cache. `issue` still works there.
+
+## Create a Terraform service account
+
+An administrator creates the account and its first secret, and writes the client ID and secret to a new `.tfvars` file. Run `python3 auth.py login` first, with `BONEZ_URL` and `BONEZ_EXPECTED_ORG` set as above.
+
+```sh
+mkdir -p -m 700 ~/secrets
+python3 auth.py client create terraform-ci --scope terraform --out ~/secrets/terraform-ci.tfvars
+python3 auth.py client list
+python3 auth.py client rotate svc_ACCOUNT_ID --name terraform-ci --scope terraform --out ~/secrets/terraform-ci-2.tfvars
+python3 auth.py client revoke svc_ACCOUNT_ID SECRET_ID --name terraform-ci --scope terraform
+python3 auth.py client revoke svc_ACCOUNT_ID --whole-account --name terraform-ci --scope terraform
+```
+
+`--scope` is `terraform` or `read`. The file must be a new name ending in `.tfvars`. It is created with mode 0600 and holds exactly `bonez_client_id` and `bonez_client_secret`. An existing file or symlink is refused before any request. `create` also refuses a name that an active account already uses; use `rotate` to add a secret to that account. The secret is never printed; `create`, `rotate` and `list` print IDs, names, grants and creation times, never a secret value. Pass the file to Terraform with `-var-file`, and exchange its pair for a token as shown below. Never write the file inside a repository. Saved Terraform plans (`terraform plan -out`) can contain variable values unless those variables are ephemeral, so do not commit or share a plan made with this file.
+
+`rotate` adds a second secret and does not revoke the first, because a running apply may still use it. It prints the old secret ID and the command that revokes it. Revoke it after the new file is in use. `rotate` and `revoke` refuse an account whose organization, name or scope differs from what you pass. `rotate` also refuses an account that already has two secrets.
+
+Deleting a `.tfvars` file revokes nothing. The secret stays active until `client revoke` removes it. Keep the file private and delete it only after you have revoked its secret.
+
+These commands are tested against the local fixture and, in review, against the gateway code run locally. They have not been run in production. Account IDs must be `svc_` followed by 32 lowercase hex digits, and secret IDs 32 lowercase hex digits. Any other ID you pass is refused before a request is sent. A secret that contains characters outside `A-Z a-z 0-9 . _ ~ + / = -`, or is longer than 512 characters, is refused and revoked automatically. The revoke command is printed only if that automatic revoke fails.
+
+Before a client command sends its first change, Ctrl-C, SIGTERM, SIGHUP and SIGQUIT stop it, and no change is sent afterwards. Reads stop at once; a sign-in renewal finishes first, so the renewed sign-in is saved. From that first change until the file is written and any cleanup is done, these signals wait, which can take a while if the gateway hangs. After a hard kill or power loss, run `python3 auth.py client list` to see what the server holds. Revoke any secret you do not need, and delete a leftover empty `.tfvars` file by hand.
 
 ## Publish a review workflow
 
@@ -106,7 +129,7 @@ Result: Review complete.
 
 The contract separates durable **resources** from **actions**. A plan or refresh must never start a run. A successful start acknowledges a run, not the outcome of that run. Use the `terminal` field to stop waiting and inspect `status` before treating it as success.
 
-The `0.1.0-alpha.6` export has **102 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
+The `0.1.0-alpha.6` export has **102 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements the initial inventory, skill, run, and account and secret management subset.
 
 New in alpha.6: a service account with a `workspace.read` or `workspace.terraform` grant signs in to CI with OAuth client credentials. Create the account, then a client secret, while signed in as an administrator. In each job, exchange them for a one-hour token and use it as `BONEZ_TOKEN`:
 
@@ -115,7 +138,7 @@ curl --fail --silent --user "$BONEZ_CLIENT_ID:$BONEZ_CLIENT_SECRET" \
   --data grant_type=client_credentials "$BONEZ_URL/api/v1alpha1/oauth/token"
 ```
 
-The client ID is the `svc_` account ID. The token is in `access_token` and allows the same operations as the matching key scope. Add `--data scope=read` to narrow a Terraform account. Secrets don't expire: rotate with a second secret, then revoke the first, which also stops its tokens. The local fixture does not serve these routes yet.
+The client ID is the `svc_` account ID. The token is in `access_token` and allows the same operations as the matching key scope. Add `--data scope=read` to narrow a Terraform account. Secrets don't expire: rotate with a second secret, then revoke the first, which also stops its tokens. The local fixture serves account and secret management, but not `/oauth/token`. The administrator commands are in [the section above](#create-a-terraform-service-account).
 
 Upgrading from alpha.3? `deleteRig` now declares the existing `If-Match` requirement. Supply the exact quoted ETag from `getRig`. Both rig writes document precondition errors: `400` for ambiguous conditions, `428` for a missing condition and `412` for stale state. Read and plan again on `412`.
 

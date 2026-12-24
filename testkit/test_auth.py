@@ -561,7 +561,7 @@ class CachedSignIn(unittest.TestCase):
         self.run_cli('login')
         before = self.cache_bytes()
         self.gateway.refresh_lost = True
-        with self.assertRaisesRegex(auth.LoginError, 'Retry'):
+        with self.assertRaisesRegex(auth.LoginError, 'renewal reply was lost.*Retry now; if that fails, run: python3 auth.py login'):
             self.run_cli('token', '--scope', 'terraform')
         self.assertEqual(self.out.getvalue(), '')
         self.assertEqual(self.cache_bytes(), before)
@@ -589,7 +589,7 @@ class CachedSignIn(unittest.TestCase):
         self.run_cli('login')
         before = self.cache_bytes()
         for status, code in ((400, 'invalid_request'), (401, 'unauthenticated'), (403, 'access_denied'),
-                             (403, ['invalid_grant']), (429, 'too_many_requests'), (502, 'idp_unavailable')):
+                             (403, ['invalid_grant']), (429, 'too_many_requests')):
             self.gateway.refresh_status, self.gateway.refresh_error = status, code
             with self.subTest(status=status, code=code):
                 with self.assertRaisesRegex(auth.LoginError, f'HTTP {status}.*Retry; the saved sign-in is unchanged') as caught:
@@ -603,12 +603,17 @@ class CachedSignIn(unittest.TestCase):
     def test_server_error_on_refresh_leaves_cache_unchanged(self):
         self.run_cli('login')
         before = self.cache_bytes()
-        self.gateway.refresh_status = 503
-        with self.assertRaisesRegex(auth.LoginError, 'Retry'):
-            self.run_cli('token', '--scope', 'terraform')
-        self.assertEqual(self.out.getvalue(), '')
-        self.assertEqual(self.cache_bytes(), before)
-        self.assertEqual(self.gateway.rotations, 0)
+        for status, code in ((500, 'internal'), (502, 'idp_unavailable'), (503, 'unavailable'), (504, 'timeout')):
+            self.gateway.refresh_status, self.gateway.refresh_error = status, code
+            with self.subTest(status=status), self.assertRaisesRegex(
+                    auth.LoginError, f'not confirmed .HTTP {status}.*Retry now; if that fails, run: python3 auth.py login') as caught:
+                self.run_cli('token', '--scope', 'terraform')
+            self.assertNotIn('unchanged', str(caught.exception))
+            self.assertEqual(self.out.getvalue(), '')
+            self.assertEqual(self.cache_bytes(), before)
+            self.assertEqual(self.gateway.rotations, 0)
+        self.gateway.refresh_status = None
+        self.assertTrue(self.run_cli('token', '--scope', 'terraform').startswith('bwk_'))
 
     def test_html_401_on_cached_key_reissues_once(self):
         self.run_cli('login')
