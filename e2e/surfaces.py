@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Compare material results and refusal semantics of public MCP and workspace operations.
 
 Use only a disposable local gateway. This suite does not infer operation parity from

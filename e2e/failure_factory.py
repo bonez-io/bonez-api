@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Local customer-side orchestration, with a replay after a lost response.
 
 This example deliberately keeps its provisioned, pinned assets in the disposable org.
@@ -140,7 +143,7 @@ def main():
     assert urlsplit(recorder).hostname == '127.0.0.1'
     config = json.loads(Path(__file__).with_name('failure-factory.json').read_text())
     org = get('workspace')[0]['id']
-    if org != os.environ.get('BONEZ_EXPECTED_ORG', 'payzeno-studio'):
+    if org != os.environ.get('BONEZ_EXPECTED_ORG'):
         raise SystemExit('Wrong test workspace; check the authorized session and BONEZ_EXPECTED_ORG')
     print('Disposable factory:', name, flush=True)
     with (sdk('python', os.environ['BONEZ_TOKEN'], expected_org=org) as py,

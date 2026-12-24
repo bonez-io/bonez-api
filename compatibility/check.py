@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Check the exported OpenAPI subset against the published v1alpha1 wire contract.
 
 New operations, optional inputs and extra output fields are additive. Existing

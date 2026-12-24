@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Exercise the runner lifecycle against a real test computer. No command or token is persisted."""
 
 import json

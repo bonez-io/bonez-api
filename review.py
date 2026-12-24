@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Publish a manual review workflow in an enrolled workspace using the Python SDK."""
 
 import argparse

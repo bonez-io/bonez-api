@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Black-box HTTP checks. Run with `python3 testkit/check.py`."""
 
 import json

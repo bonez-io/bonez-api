@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Bonez and contributors
+// SPDX-License-Identifier: MPL-2.0
+
 // JSON lines on stdin/stdout: never put credentials or payloads on a command line.
 import { createInterface } from 'node:readline'
 import { ApiError, Bonez } from '@bonez-io/sdk'

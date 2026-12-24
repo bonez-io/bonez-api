@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Build and run a minimal factory from scratch in a disposable local workspace."""
 
 import json

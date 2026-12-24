@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Bonez and contributors
+# SPDX-License-Identifier: MPL-2.0
+
 """Opt-in companion for one enrolled Linux computer. Operator controls the mirror and image.
 
 Run once alongside the normal heartbeat. Never expose the machine credential, remote Git

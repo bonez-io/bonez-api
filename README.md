@@ -4,7 +4,7 @@ Use this repository to sign in, check your workspace, and publish a review workf
 
 ## Connect to your workspace
 
-Private alpha: ask your pilot contact for an enrolled sandbox, its HTTPS gateway origin and organization ID. Use your own Bonez administrator account and Python 3.10+. Replace the two values below. Run from this checkout in a shell with tracing off.
+Alpha: workspace API access is limited to pilot workspaces. Ask your pilot contact for an enrolled sandbox, its HTTPS gateway origin and organization ID. Use your own Bonez administrator account and Python 3.10+. Replace the two values below. Run from this checkout in a shell with tracing off.
 
 ```sh
 export BONEZ_URL='https://your-gateway.example'
@@ -106,7 +106,7 @@ Result: Review complete.
 
 The contract separates durable **resources** from **actions**. A plan or refresh must never start a run. A successful start acknowledges a run, not the outcome of that run. Use the `terminal` field to stop waiting and inspect `status` before treating it as success.
 
-The private `0.1.0-alpha.6` export has **102 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
+The `0.1.0-alpha.6` export has **102 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
 
 New in alpha.6: a service account with a `workspace.read` or `workspace.terraform` grant signs in to CI with OAuth client credentials. Create the account, then a client secret, while signed in as an administrator. In each job, exchange them for a one-hour token and use it as `BONEZ_TOKEN`:
 
@@ -156,3 +156,7 @@ Use the returned run ID for `GET /api/v1alpha1/runs/{id}`. The fixture loop is p
 `python3 check_contract.py` checks the exported routes against [the capability ledger](capabilities.json) and reports SDK gaps relative to named MCP actions. `python3 check_contract.py --release` additionally fails on unresolved coverage. This inventory is a starting point, not UI parity certification. For package tests see [the E2E runner](e2e/README.md). Local fixture success never satisfies the live release gate.
 
 The API version, resource revision, client release and Terraform state version are independent. Additive response fields are supported. Changing a required argument, permission, default, meaning, deletion behavior or existing type requires a migration review and parallel version. Release the reviewed contract before updating clients, pin it in client builds, and test the previous supported package against the new service. Supply only synthetic data and schemas in contributor jobs. Live acceptance belongs in trusted CI with temporary workspace credentials.
+
+## License
+
+[Mozilla Public License 2.0](LICENSE). The license does not grant rights to the Bonez name or logo. See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and [SECURITY.md](SECURITY.md) to report a vulnerability.
