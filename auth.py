@@ -10,6 +10,7 @@ import re
 import secrets
 import shlex
 import signal
+import socket
 import stat
 import sys
 import time
@@ -22,6 +23,15 @@ KEY_LIFETIME = 86400
 MARGIN = 3600
 SCOPES = ['read', 'terraform']
 POSIX_ONLY = 'Cached sign-in needs a POSIX system (os.getuid and fcntl). On Windows, use: python3 auth.py issue read'
+ACCOUNTS = '/api/v1alpha1/service-accounts'
+ACCOUNT_ID = re.compile(r'svc_[0-9a-f]{32}')
+SECRET_ID = re.compile(r'[0-9a-f]{32}')
+SERVICE_NAME = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
+CAPABILITY = re.compile(r'workspace\.(read|terraform)|skills\.read')
+CLIENT_SECRET = re.compile(r'[A-Za-z0-9._~+/=-]{1,512}')
+GRANTS = {'read': 'workspace.read', 'terraform': 'workspace.terraform'}
+STOP_NAMES = ('SIGINT', 'SIGTERM', 'SIGHUP', 'SIGQUIT')
+CLIENT_POSIX = 'Client commands need a POSIX system (os.getuid and fcntl). Run them on Linux or macOS.'
 
 
 class LoginError(Exception):
@@ -61,14 +71,15 @@ def printable(value):
     return isinstance(value, str) and bool(value) and value.isascii() and value.isprintable()
 
 
-def require_posix():
-    # Checked before the cache is touched. Only login and token need it.
+def require_posix(command='login'):
+    # Checked before the cache is touched. login, token and the client commands need it.
+    message = CLIENT_POSIX if command == 'client' else POSIX_ONLY
     if not hasattr(os, 'getuid'):
-        raise LoginError(POSIX_ONLY)
+        raise LoginError(message)
     try:
         importlib.import_module('fcntl')
     except ImportError as error:
-        raise LoginError(POSIX_ONLY) from error
+        raise LoginError(message) from error
 
 
 def request(url, method, path, body=None, headers=None):
@@ -95,6 +106,8 @@ def request(url, method, path, body=None, headers=None):
         hint = {401: 'Sign in again.', 403: 'Check administrator access and the requested grant.',
                 404: 'Check the gateway, pilot enrollment and resource name.',
                 409: 'Check the organization ID before trying again.'}.get(response.status, 'Check the request and retry.')
+        if response.status == 409 and method == 'POST' and path.startswith(ACCOUNTS) and path.endswith('/secrets'):
+            hint = 'Check the account ID, or revoke a secret if the account already has two.'
         # Only this known code is passed on, so no other part of the body can leak.
         code = 'invalid_grant' if isinstance(data, dict) and data.get('error') == 'invalid_grant' else None
         raise LoginError(f'{path}: HTTP {response.status}. {hint}', response.status, code)
@@ -300,14 +313,47 @@ def sign_in(url, org):
     print(f'Signed in for {org}. Get a key with: python3 auth.py token --scope terraform', file=sys.stderr)
 
 
+def stop_numbers(names):
+    # Looked up at call time: Windows lacks SIGHUP and SIGQUIT, and the module must still import there.
+    return {getattr(signal, name) for name in names if hasattr(signal, name)}
+
+
 @contextlib.contextmanager
-def signals_blocked():
+def signals_blocked(names=('SIGINT', 'SIGTERM', 'SIGHUP')):
     # Masks are per thread. The caller holds the lock and runs its refresh, key issue and saves inside this block.
-    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM, signal.SIGHUP})
+    mask = signal.pthread_sigmask(signal.SIG_BLOCK, stop_numbers(names))
     try:
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
+class Stopped(BaseException):
+    def __init__(self, number):
+        super().__init__(number)
+        self.number = number
+
+
+@contextlib.contextmanager
+def stop_as_error():
+    # While a client command waits, SIGTERM, SIGHUP and SIGQUIT raise Stopped, so its cleanup runs as it does for Ctrl-C.
+    def stop(number, frame):
+        raise Stopped(number)
+
+    # A signal that is already ignored, as under nohup, stays ignored.
+    saved = {number: signal.signal(number, stop) for number in stop_numbers(STOP_NAMES) - {signal.SIGINT}
+             if signal.getsignal(number) != signal.SIG_IGN}
+    try:
+        yield
+    finally:
+        for number, handler in saved.items():
+            signal.signal(number, handler)
+
+
+def stop_pending(message):
+    # A stop signal that arrived before a change cancels it. Nothing is sent after this check.
+    if any(signal.getsignal(number) != signal.SIG_IGN for number in signal.sigpending() & stop_numbers(STOP_NAMES)):
+        raise LoginError(message)
 
 
 def renew(url, cache, name):
@@ -324,9 +370,16 @@ def renew(url, cache, name):
         if error.status in (400, 401, 403) and error.code == 'invalid_grant':
             raise LoginError('Sign-in expired or was already used. Run: python3 auth.py login. If you did not use this sign-in '
                              'elsewhere, the file may have been copied, and a new login may not end the copied sign-in.') from error
+        # The gateway answers 5xx when the provider's reply is lost, and the token may already be rotated by then.
+        if error.status is not None and error.status >= 500:
+            raise LoginError(f'The renewal is not confirmed (HTTP {error.status}). Retry now; if that fails, run: '
+                             'python3 auth.py login') from error
         raise LoginError(f'Could not renew the sign-in (HTTP {error.status}). Retry; the saved sign-in is unchanged.') from error
-    except (OSError, ValueError, http.client.HTTPException) as error:
+    except (ConnectionRefusedError, socket.gaierror) as error:
+        # Nothing was sent, so the old wording stays.
         raise LoginError('Could not renew the sign-in. Retry; the saved sign-in is unchanged.') from error
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise LoginError('The renewal reply was lost or unreadable. Retry now; if that fails, run: python3 auth.py login') from error
     if not printable(tokens.get('access_token')) or not printable(tokens.get('refresh_token')):
         raise LoginError('The gateway returned an incomplete renewal. Run: python3 auth.py login')
     session['refresh_token'] = tokens['refresh_token']
@@ -406,6 +459,446 @@ def revoke_previous(url, previous, headers):
         print(f'Could not revoke the previous key {old}. Revoke it with: python3 auth.py revoke {old}', file=sys.stderr)
 
 
+CLIENT_ERRORS = (LoginError, OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException)
+
+
+def matches(value, pattern):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def text_id(value):
+    # Any bounded string may be listed, so a server ID that breaks the contract is still shown.
+    return type(value) is str and 0 < len(value) <= 256
+
+
+def shown(value):
+    # A safe, bounded label for a server ID that breaks the contract. It is never used in a command or URL.
+    return re.sub(r'[^A-Za-z0-9_-]', '?', value)[:64] if text_id(value) else '?'
+
+
+def account_row(row):
+    grant = row.get('grant') if isinstance(row, dict) else None
+    return (isinstance(row, dict) and text_id(row.get('id')) and matches(row.get('name'), SERVICE_NAME)
+            and isinstance(grant, dict) and matches(grant.get('capability'), CAPABILITY))
+
+
+def account_ok(row, org, name=None, scope=None):
+    # Only an active workspace account in this organization, with a contract ID, is changed. A name or scope given by the admin must match.
+    capability = row['grant']['capability'] if account_row(row) else None
+    return (account_row(row) and matches(row['id'], ACCOUNT_ID) and row.get('org_id') == org and row.get('revoked_at') is None
+            and capability in GRANTS.values() and (name is None or row['name'] == name)
+            and (scope is None or capability == GRANTS[scope]))
+
+
+def secret_row(row):
+    return isinstance(row, dict) and text_id(row.get('id')) and type(row.get('created_at')) in (int, float)
+
+
+def secret_ok(issued, account):
+    return (secret_row(issued) and matches(issued.get('id'), SECRET_ID) and issued.get('client_id') == account
+            and matches(issued.get('client_secret'), CLIENT_SECRET))
+
+
+def listed(url, headers, path, valid):
+    data = request(url, 'GET', path, headers=headers)
+    items = data.get('items') if isinstance(data, dict) else None
+    if not isinstance(items, list) or not all(valid(row) for row in items):
+        raise LoginError(f'Unexpected listing from {path}. Nothing was changed.')
+    return items
+
+
+def active_ids(url, headers, path, valid):
+    return {row['id'] for row in listed(url, headers, path, valid)}
+
+
+def account_command(row, org):
+    if not account_ok(row, org):
+        return 'python3 auth.py client list'
+    scope = next(key for key, capability in GRANTS.items() if capability == row['grant']['capability'])
+    return f"python3 auth.py client revoke {row['id']} --whole-account --name {row['name']} --scope {scope}"
+
+
+def admin_headers(url, org):
+    # Renews the saved sign-in under the lock, as token does. The access token stays in memory only.
+    name = cache_key(url, org)
+    with cache_lock():
+        cache = load_cache()
+        if name not in cache['sessions']:
+            raise LoginError('Not signed in for this workspace. Run: python3 auth.py login')
+        with signals_blocked(STOP_NAMES):
+            access = renew(url, cache, name)
+    headers = {'Authorization': f'Bearer {access}', 'X-Bonez-Expected-Org': org}
+    if request(url, 'GET', WORKSPACE, headers=headers)['id'] != org:
+        raise LoginError('Wrong organization.')
+    return headers
+
+
+def revoke_path(url, path, headers):
+    try:
+        request(url, 'DELETE', path, headers=headers)
+    except CLIENT_ERRORS:
+        return False
+    return True
+
+
+def refuse_secret(url, headers, account, secret, name, scope):
+    # A reply that cannot be used is revoked at once, as issue_key does; the manual command is printed only if that fails.
+    if revoke_path(url, f'{ACCOUNTS}/{account}/secrets/{secret}', headers):
+        print(f'Refused secret {secret} was revoked.', file=sys.stderr)
+    else:
+        print(f'Could not revoke refused secret {secret}. Revoke it with: python3 auth.py client revoke {account} {secret} '
+              f'--name {name} --scope {scope}', file=sys.stderr)
+
+
+def recovery(found):
+    if found is None:
+        return 'Check with: python3 auth.py client list before retrying.'
+    if found:
+        return 'Check the IDs above before retrying.'
+    return 'No new ID was found. Check with: python3 auth.py client list before retrying.'
+
+
+def print_new(url, headers, path, before, valid, describe):
+    # After a lost or malformed POST the server may hold a new row. Show it at once. The POST is never retried.
+    try:
+        rows = listed(url, headers, path, valid)
+    except CLIENT_ERRORS:
+        print(f'Could not list {path} to find a new ID. Check with: python3 auth.py client list', file=sys.stderr)
+        return None
+    found = [row for row in rows if row['id'] not in before]
+    for row in found:
+        print(describe(row), file=sys.stderr)
+    return [row['id'] for row in found]
+
+
+def describe_account(row, org, name, scope):
+    if not matches(row['id'], ACCOUNT_ID):
+        return f"Possible new account {shown(row['id'])} in an unexpected format. Check with: python3 auth.py client list"
+    if account_ok(row, org, name, scope):
+        return (f"Possible new account {row['id']} with this run's name and grant. It may be from this run or from another "
+                f"administrator. Revoke it with: python3 auth.py client revoke {row['id']} --whole-account --name {name} "
+                f'--scope {scope}')
+    return (f"Possible new account {row['id']} that does not match this run's name and grant. Another administrator "
+            'may have created it. Check with: python3 auth.py client list')
+
+
+def describe_secret(row, account, name, scope):
+    if not matches(row['id'], SECRET_ID):
+        return f"Possible new secret {shown(row['id'])} on {account} in an unexpected format. Check with: python3 auth.py client list"
+    return (f"Possible new secret {row['id']} on {account}. It may be from this run or from another administrator. "
+            f"Revoke it with: python3 auth.py client revoke {account} {row['id']} --name {name} --scope {scope}")
+
+
+def earlier_line(account, old, name, scope):
+    if matches(old, SECRET_ID):
+        return (f'Earlier secret {old} is still active. After the apply uses the new file, revoke it with: '
+                f'python3 auth.py client revoke {account} {old} --name {name} --scope {scope}')
+    return f'Earlier secret {shown(old)} in an unexpected format is still active. Check with: python3 auth.py client list'
+
+
+def fetch_account(url, headers, org, account, name, scope):
+    row = request(url, 'GET', f'{ACCOUNTS}/{account}', headers=headers)
+    if not account_ok(row, org, name, scope) or row['id'] != account:
+        raise LoginError('The account is not an active account in this organization with that name and scope. Nothing was changed.')
+    return row
+
+
+def post_account(url, headers, org, name, scope, before):
+    body = {'name': name, 'grant': {'capability': GRANTS[scope]}, 'approval_policy': 'preapproved'}
+    stop_pending('Interrupted before the account request was sent. Nothing was created.')
+    reason, reported = 'The account request failed or returned an unexpected response.', set()
+    try:
+        row = request(url, 'POST', ACCOUNTS, body, headers)
+        if account_ok(row, org, name, scope) and row.get('approval_policy') == 'preapproved' and row['id'] not in before:
+            return row
+        reason = 'The reply did not match this run, or named an account that already existed.'
+        if isinstance(row, dict) and text_id(row.get('id')) and not matches(row['id'], ACCOUNT_ID) and row['id'] not in before:
+            reported = {row['id']}
+            print(describe_account(row, org, name, scope), file=sys.stderr)
+    except LoginError as error:
+        reason = str(error)
+    except CLIENT_ERRORS:
+        pass
+    found = print_new(url, headers, ACCOUNTS, before | reported, account_row, lambda row: describe_account(row, org, name, scope))
+    if found is not None:
+        found = [*found, *reported]
+    raise LoginError(f'{reason} No secret was created. {recovery(found)}')
+
+
+def post_secret(url, headers, account, name, scope, before):
+    path = f'{ACCOUNTS}/{account}/secrets'
+    stop_pending('Interrupted before the secret request was sent. No new secret was created.')
+    reason, reported = 'The secret request failed or returned an unexpected response.', set()
+    try:
+        issued = request(url, 'POST', path, None, headers)
+        if secret_ok(issued, account) and issued['id'] not in before:
+            return issued
+        if isinstance(issued, dict) and text_id(issued.get('id')) and issued.get('client_id') == account \
+                and issued['id'] not in before:
+            if matches(issued['id'], SECRET_ID):
+                before = before | {issued['id']}
+                refuse_secret(url, headers, account, issued['id'], name, scope)
+            else:
+                reported = {issued['id']}
+                print(describe_secret(issued, account, name, scope), file=sys.stderr)
+            reason = 'The server returned a secret that could not be used.'
+    except LoginError as error:
+        reason = str(error)
+    except CLIENT_ERRORS:
+        pass
+    found = print_new(url, headers, path, before | reported, secret_row, lambda row: describe_secret(row, account, name, scope))
+    if found is not None:
+        found = [*found, *reported]
+    raise LoginError(f'{reason} Nothing was written. {recovery(found)}')
+
+
+class OutputFile:
+    # Claimed before sign-in, so a bad path costs no request. Only the file this run created is ever removed.
+    def __init__(self, path):
+        if not isinstance(path, str) or not path.endswith('.tfvars') or os.path.basename(path) == '.tfvars':
+            raise LoginError('Use a new file name ending in .tfvars. Nothing was changed.')
+        if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
+            raise LoginError(f'The directory for {path} does not exist. Nothing was changed.')
+        self.path, self.fd, self.identity, self.done = path, None, None, False
+        try:
+            with signals_blocked(STOP_NAMES):
+                try:
+                    self.fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                except FileExistsError as error:
+                    raise LoginError(f'{path} already exists or is a symlink. Choose a new file name; nothing was changed.') from error
+                except OSError as error:
+                    raise LoginError(f'Cannot create {path}. Check the directory and its permissions.') from error
+                info = os.fstat(self.fd)
+                self.identity = (info.st_dev, info.st_ino)
+        except BaseException:
+            # A stop that lands during the claim still removes the file this run just created.
+            self.discard()
+            raise
+
+    def write(self, text):
+        handle, self.fd = os.fdopen(self.fd, 'w', encoding='ascii'), None
+        with handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        info = os.lstat(self.path)
+        if not stat.S_ISREG(info.st_mode) or (info.st_dev, info.st_ino) != self.identity:
+            raise OSError('The output file was replaced.')
+        # Best-effort, as in save_cache: some platforms refuse to open a directory for fsync.
+        with contextlib.suppress(OSError):
+            dir_fd = os.open(os.path.dirname(os.path.abspath(self.path)), os.O_RDONLY)
+            try:
+                os.fsync(dir_fd)
+            finally:
+                os.close(dir_fd)
+        self.done = True
+
+    def discard(self):
+        # Removes the file only if it is still the regular file this run created.
+        if self.fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.fd = None
+        if self.done:
+            return
+        with contextlib.suppress(OSError):
+            info = os.lstat(self.path)
+            if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == self.identity:
+                os.unlink(self.path)
+
+
+def save_secret(target, url, headers, account, issued, name, scope):
+    # The file holds exactly the two assignments. If it cannot be written, the new secret is revoked before the partial file is removed.
+    text = f'bonez_client_id = "{account}"\nbonez_client_secret = "{issued["client_secret"]}"\n'
+    try:
+        target.write(text)
+    except BaseException as error:
+        if revoke_path(url, f'{ACCOUNTS}/{account}/secrets/{issued["id"]}', headers):
+            print(f'Secret {issued["id"]} was revoked because the file was not written.', file=sys.stderr)
+        else:
+            print(f'Could not revoke secret {issued["id"]}. Revoke it with: python3 auth.py client revoke {account} '
+                  f'{issued["id"]} --name {name} --scope {scope}', file=sys.stderr)
+        if isinstance(error, OSError):
+            raise LoginError(f'Could not write {target.path}.') from error
+        raise
+
+
+def report_unfinished(url, headers, org, account, name, scope, sent):
+    # Only "no secret" may be claimed when no secret request was sent, or when a successful listing is empty.
+    rows = None
+    if sent:
+        try:
+            rows = listed(url, headers, f'{ACCOUNTS}/{account["id"]}/secrets', secret_row)
+        except CLIENT_ERRORS:
+            rows = None
+    if not sent or rows == []:
+        print(f'Account {account["id"]} has no secret. Revoke the account with: {account_command(account, org)}', file=sys.stderr)
+    elif rows is None:
+        print(f'Account {account["id"]} may have a live secret. Check with: python3 auth.py client list', file=sys.stderr)
+    else:
+        for row in rows:
+            if matches(row['id'], SECRET_ID):
+                print(f'Account {account["id"]} has live secret {row["id"]}. Revoke it with: python3 auth.py client revoke '
+                      f'{account["id"]} {row["id"]} --name {name} --scope {scope}', file=sys.stderr)
+            else:
+                print(f'Account {account["id"]} has a live secret in an unexpected format: {shown(row["id"])}. '
+                      'Check with: python3 auth.py client list', file=sys.stderr)
+
+
+def success(line):
+    # Printed after a change has already happened. A closed or failed stdout must not look like a failed request.
+    # Flushed at once, and stdout is replaced by stderr when it fails, so the IDs are never lost in a buffer.
+    for _ in range(2):
+        try:
+            sys.stdout.write(f'{line}\n')
+            sys.stdout.flush()
+            return
+        except (AttributeError, OSError, ValueError):
+            sys.stdout = sys.stderr
+
+
+def flush_output():
+    for stream in (sys.stdout, sys.stderr):
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream.flush()
+
+
+def client_create(url, org, name, scope, out):
+    target = account = headers = None
+    sent = False
+    try:
+        target = OutputFile(out)
+        headers = admin_headers(url, org)
+        rows = listed(url, headers, ACCOUNTS, account_row)
+        # The gateway allows duplicate names, so a repeated create would leave a second live account.
+        if any(row['name'] == name for row in rows):
+            raise LoginError(f'An active account named {name} already exists. To add a secret to it, use client rotate with its ID '
+                             'from: python3 auth.py client list. Nothing was created.')
+        before = {row['id'] for row in rows}
+        with signals_blocked(STOP_NAMES):
+            try:
+                account = post_account(url, headers, org, name, scope, before)
+                sent = True
+                issued = post_secret(url, headers, account['id'], name, scope, set())
+                save_secret(target, url, headers, account['id'], issued, name, scope)
+                success(f"Account {account['id']} ({name}, {scope}) in {org}.")
+                success(f"Secret {issued['id']} created {issued['created_at']}, written to {out}. The value is not shown.")
+            except BaseException:
+                target.discard()
+                if account is not None and not target.done:
+                    report_unfinished(url, headers, org, account, name, scope, sent)
+                raise
+    except BaseException:
+        if target is not None:
+            target.discard()
+        raise
+
+
+def client_rotate(url, org, account, name, scope, out):
+    target = None
+    try:
+        target = OutputFile(out)
+        headers = admin_headers(url, org)
+        fetch_account(url, headers, org, account, name, scope)
+        active = active_ids(url, headers, f'{ACCOUNTS}/{account}/secrets', secret_row)
+        if len(active) >= 2:
+            listing = ', '.join(sorted(shown(item) for item in active))
+            raise LoginError(f'{account} already has two secrets ({listing}). Revoke one first with: '
+                             f'python3 auth.py client revoke {account} SECRET_ID --name {name} --scope {scope}. Nothing was changed.')
+        with signals_blocked(STOP_NAMES):
+            try:
+                issued = post_secret(url, headers, account, name, scope, active)
+                save_secret(target, url, headers, account, issued, name, scope)
+                success(f"Secret {issued['id']} created {issued['created_at']}, written to {out}. The value is not shown.")
+                for old in sorted(active):
+                    success(earlier_line(account, old, name, scope))
+                if not active:
+                    success('No earlier secret was active.')
+            except BaseException:
+                target.discard()
+                raise
+    except BaseException:
+        if target is not None:
+            target.discard()
+        raise
+
+
+def client_revoke(url, org, account, secret, name, scope):
+    headers = admin_headers(url, org)
+    fetch_account(url, headers, org, account, name, scope)
+    path = f'{ACCOUNTS}/{account}' + (f'/secrets/{secret}' if secret else '')
+    print('Any job or apply that uses it stops working.', file=sys.stderr)
+    with signals_blocked(STOP_NAMES):
+        stop_pending('Interrupted before the revoke request was sent. Nothing was revoked.')
+        try:
+            request(url, 'DELETE', path, headers=headers)
+        except LoginError as error:
+            if error.status is None or error.status < 500:
+                raise
+            raise LoginError('Revocation is not confirmed. Check with: python3 auth.py client list') from error
+        except CLIENT_ERRORS as error:
+            raise LoginError('Revocation is not confirmed. Check with: python3 auth.py client list') from error
+        success(f'Revoked secret {secret} of {account}.' if secret else f'Revoked account {account} and all its secrets.')
+
+
+def client_list(url, org):
+    headers = admin_headers(url, org)
+    rows = []
+    for row in listed(url, headers, ACCOUNTS, lambda row: account_row(row) and row.get('org_id') == org):
+        entry = {'id': shown(row['id']), 'name': row['name'], 'grant': row['grant']['capability'], 'secrets': []}
+        if not matches(row['id'], ACCOUNT_ID):
+            # Without a contract ID no secrets are listed, because the URL would be built from the server's value.
+            entry['unexpected_format'] = True
+        else:
+            for item in listed(url, headers, f'{ACCOUNTS}/{row["id"]}/secrets', secret_row):
+                secret = {'id': shown(item['id']), 'created_at': item['created_at']}
+                if not matches(item['id'], SECRET_ID):
+                    secret['unexpected_format'] = True
+                entry['secrets'].append(secret)
+        rows.append(entry)
+    print(json.dumps(rows, indent=2))
+
+
+def client_command(args, url, org):
+    try:
+        with stop_as_error():
+            if args.action == 'create':
+                client_create(url, org, args.name, args.scope, args.out)
+            elif args.action == 'rotate':
+                client_rotate(url, org, args.account, args.name, args.scope, args.out)
+            elif args.action == 'revoke':
+                client_revoke(url, org, args.account, args.secret, args.name, args.scope)
+            else:
+                client_list(url, org)
+    except Stopped as stop:
+        # Cleanup has run. The process then ends by the same signal, as it would without the handler.
+        if isinstance(stop.__context__, LoginError):
+            print(stop.__context__, file=sys.stderr)
+        flush_output()
+        signal.signal(stop.number, signal.SIG_DFL)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {stop.number})
+        os.kill(os.getpid(), stop.number)
+        # Only reached where the kernel drops the signal, as for PID 1 in a container.
+        sys.exit(128 + stop.number)
+    except CLIENT_ERRORS as error:
+        if isinstance(error, LoginError):
+            raise
+        raise LoginError('The client request could not be completed. Check the gateway URL and sign-in, '
+                         'then check with: python3 auth.py client list.') from error
+    finally:
+        flush_output()
+
+
+def quiet_errors(parser):
+    # argparse echoes a bad value in its messages, and a client value may be a pasted secret.
+    def error(message):
+        parser.print_usage(sys.stderr)
+        parser.exit(2, f'{parser.prog}: error: Invalid client arguments. Check them with: python3 auth.py client --help\n')
+
+    parser.error = error
+    return parser
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -418,9 +911,32 @@ def main():
     commands.add_parser('list', help='sign in and list active keys in this organization')
     commands.add_parser('revoke', help='sign in and revoke a key by ID').add_argument('id')
     commands.add_parser('whoami', help='check BONEZ_TOKEN against the intended workspace')
-    args = parser.parse_args()
-    if args.command in ('login', 'token'):
-        require_posix()
+    client_cmd = quiet_errors(commands.add_parser('client', help='administrator: create, rotate, list and revoke Terraform service accounts'))
+    client_commands = client_cmd.add_subparsers(dest='action', required=True)
+    create_cmd = quiet_errors(client_commands.add_parser('create', help='new account and first secret, written to a new .tfvars file'))
+    create_cmd.add_argument('name')
+    create_cmd.add_argument('--scope', required=True, choices=sorted(GRANTS))
+    create_cmd.add_argument('--out', required=True, help='new file ending in .tfvars, created with mode 0600')
+    rotate_cmd = quiet_errors(client_commands.add_parser('rotate', help='second secret for an account, written to a new .tfvars file'))
+    rotate_cmd.add_argument('account')
+    rotate_cmd.add_argument('--name', required=True)
+    rotate_cmd.add_argument('--scope', required=True, choices=sorted(GRANTS))
+    rotate_cmd.add_argument('--out', required=True, help='new file ending in .tfvars, created with mode 0600')
+    quiet_errors(client_commands.add_parser('list', help='accounts with secret IDs and creation times; never a secret value'))
+    revoke_cmd = quiet_errors(client_commands.add_parser('revoke', help='revoke one secret by ID, or a whole account with --whole-account'))
+    revoke_cmd.add_argument('account')
+    revoke_cmd.add_argument('secret', nargs='?')
+    revoke_cmd.add_argument('--whole-account', action='store_true')
+    revoke_cmd.add_argument('--name', required=True)
+    revoke_cmd.add_argument('--scope', required=True, choices=sorted(GRANTS))
+    args, extra = parser.parse_known_args()
+    if extra:
+        # Client commands never echo a pasted argument, which may be a secret.
+        if args.command == 'client':
+            parser.error('Unrecognized argument for a client command. Check the arguments with: python3 auth.py client --help')
+        parser.error('unrecognized arguments: ' + ' '.join(extra))
+    if args.command in ('login', 'token', 'client'):
+        require_posix(args.command)
     url = base_url()
     org = setting('BONEZ_EXPECTED_ORG', 'BONEZ_WORKSPACE_ID')
     if not re.fullmatch('[A-Za-z0-9_.-]{1,64}', org):
@@ -437,6 +953,18 @@ def main():
         return
     if args.command == 'login':
         sign_in(url, org)
+        return
+    if args.command == 'client':
+        if args.action in ('rotate', 'revoke') and not matches(args.account, ACCOUNT_ID):
+            parser.error('Use the account ID printed by create or list (svc_ and 32 lowercase hex digits), never a secret value.')
+        if getattr(args, 'name', None) is not None and not matches(args.name, SERVICE_NAME):
+            parser.error('Use a name of 1 to 64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.')
+        if args.action == 'revoke':
+            if (args.secret is None) != args.whole_account:
+                parser.error('Give one secret ID to revoke that secret, or use --whole-account alone to revoke the account and all its secrets.')
+            if args.secret is not None and not matches(args.secret, SECRET_ID):
+                parser.error('Use the secret ID printed by create or list (32 lowercase hex digits), never the secret value.')
+        client_command(args, url, org)
         return
     if args.command == 'revoke' and not re.fullmatch('[0-9a-f]{32}', args.id):
         parser.error('Use the ID from list, never the secret.')
