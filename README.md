@@ -82,11 +82,20 @@ Result: Review complete.
 
 The contract separates durable **resources** from **actions**. A plan or refresh must never start a run. A successful start acknowledges a run, not the outcome of that run. Use the `terminal` field to stop waiting and inspect `status` before treating it as success.
 
-The private `0.1.0-alpha.5` export has **97 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
+The private `0.1.0-alpha.6` export has **102 operations across 14 domains**. See [the installed-client journeys](e2e/README.md) for executable examples, including publishing a loop, requesting a human decision, reading a bounded database result and importing workspace settings. The local fixture implements only the initial inventory, skill and run subset.
+
+New in alpha.6: a service account with a `workspace.read` or `workspace.terraform` grant signs in to CI with OAuth client credentials. Create the account, then a client secret, while signed in as an administrator. In each job, exchange them for a one-hour token and use it as `BONEZ_TOKEN`:
+
+```sh
+curl --fail --silent --user "$BONEZ_CLIENT_ID:$BONEZ_CLIENT_SECRET" \
+  --data grant_type=client_credentials "$BONEZ_URL/api/v1alpha1/oauth/token"
+```
+
+The client ID is the `svc_` account ID. The token is in `access_token` and allows the same operations as the matching key scope. Add `--data scope=read` to narrow a Terraform account. Secrets don't expire: rotate with a second secret, then revoke the first, which also stops its tokens. The local fixture does not serve these routes yet.
 
 Upgrading from alpha.3? `deleteRig` now declares the existing `If-Match` requirement. Supply the exact quoted ETag from `getRig`. Both rig writes document precondition errors: `400` for ambiguous conditions, `428` for a missing condition and `412` for stale state. Read and plan again on `412`.
 
-The standard bearer is a signed-in workspace session, subject to the workspace pilot and feature permissions. Pin requests with `X-Bonez-Expected-Org` after reading `getWorkspace`. A scoped service token is valid **only** for `getServiceSkill` and never for unattended loop starts. Keep token issuance and runner enrollment responses out of logs, state files and Git.
+The standard bearer is a signed-in workspace session, subject to the workspace pilot and feature permissions. Pin requests with `X-Bonez-Expected-Org` after reading `getWorkspace`. A `skills.read` service token is valid **only** for `getServiceSkill`. No service account can start loops. Keep token issuance and runner enrollment responses out of logs, state files and Git.
 
 ### Try the interface offline
 
