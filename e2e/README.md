@@ -50,6 +50,7 @@ Use the wheel and npm tarball generated from this `openapi.json`. The URL must n
 ```
 
 - `workspace` uses `BONEZ_TARGET_TOKEN` for a clean second org. Without it this only checks same-org import. `identity` also checks cross-tenant access with this token. `usage` checks an expired trial when `BONEZ_QUOTA_TOKEN` is supplied.
+- `rig_etags` is left out of the default run until the service ships the per-rig ETags from #13. Run it by name: `.venv/bin/python e2e/journeys.py rig_etags`.
 - `model` needs a repository. Set `BONEZ_TEST_REPO` to an indexed test repo with one skill, command and unscoped rule. `library` binds the approved video-review plugin. `execution` requires a template provider to run the check; enable `BONEZ_TEST_ENROLL=1` only for a test enrollment box. A skipped check is not a pass.
 - `evidence` reads row presence in the scoped `Sample shop (PostgreSQL)` fixture, table `shop.orders`. Set `BONEZ_TEST_CLOUD=1` to also require cloud discovery. `operations` uses a personal suggestion, a finding, and one fresh test recommendation per client (`BONEZ_TEST_SUGGESTION_PYTHON`, `BONEZ_TEST_SUGGESTION_TYPESCRIPT`).
 - `factory` exercises versioned HTTP authoring, trial, evaluation, deployment, rollback, output, cancellation and retirement. Set `BONEZ_TEST_APPROVER` to the other member ID to require a real denial. The fixture model scripts are `lab-one-step.step` (submit a nonempty result) and `sdk.session` (call `send_message` with `end_turn: true` and `task_status: completed`); set `BONEZ_TEST_SCRIPTED=1` to select the session script.

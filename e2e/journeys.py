@@ -261,6 +261,61 @@ def rigs(call):
     assert call('getRig', path=path, expect=404)['code'] == 'rig_not_found'
 
 
+def rig_etags(call):
+    """Needs per-rig ETags (#13): a tag follows one rig's stored spec and is never reused."""
+    ready = next(r for r in call('listRigs')['items'] if r['ready'])
+    model_id = call('getRig', path={'rig_id': ready['id']})['spec']['main']['model']
+    spec = {'name': 'ETag check', 'main': {'model': model_id, 'timeout_seconds': 60, 'on_unavailable': 'stop'}}
+    edit = dict(spec, name='ETag edit')
+    paths = [{'rig_id': 'etag-' + uuid4().hex[:12]} for _ in range(3)]
+    created = []
+
+    def read(path):
+        return call('getRig', path=path, receipt=True)
+
+    def put(path, body, tag=None):
+        headers = {'if-match': tag} if tag else {'if-none-match': '*'}
+        return call('putRig', path=path, headers=headers, body=body, receipt=True)['etag']
+
+    def delete(path, tag):
+        call('deleteRig', path=path, headers={'if-match': tag})
+
+    def stale(path, tag):
+        before = read(path)
+        headers = {'if-match': tag}
+        call('putRig', path=path, headers=headers, body=dict(spec, name='Stale write'), expect=412)
+        call('deleteRig', path=path, headers=headers, expect=412)
+        assert read(path) == before
+
+    try:
+        for path in paths:
+            put(path, spec)
+            created.append(path)
+        tags = [read(path)['etag'] for path in paths]
+        tags = [put(path, edit, tag) for path, tag in zip(paths, tags)]
+        for path, tag in zip(paths, tags):
+            delete(path, tag)
+
+        path = paths[0]
+        first = put(path, spec)
+        assert put(path, spec, first) == first
+        second = put(path, edit, first)
+        stale(path, first)
+        put(path, spec, second)
+        stale(path, first)
+
+        # One version per incarnation, so a counter that restarts would repeat this tag.
+        path = paths[1]
+        first = put(path, spec)
+        delete(path, first)
+        put(path, spec)
+        stale(path, first)
+    finally:
+        for path in created:
+            if any(r['id'] == path['rig_id'] for r in call('listRigs')['items']):
+                delete(path, read(path)['etag'])
+
+
 def library(call):
     catalog = call('listLibrarySources')
     repo = os.environ['BONEZ_TEST_REPO']
@@ -550,8 +605,11 @@ if __name__ == '__main__':
     if not __debug__ or os.getenv('BONEZ_TEST') != '1' or urlsplit(os.environ['BONEZ_URL']).hostname != '127.0.0.1':
         raise SystemExit('Requires assertions, BONEZ_TEST=1 and a disposable loopback workspace')
     cases = {f.__name__: f for f in (identity, personal, model, workspace, usage, evidence, sessions,
-                                    rigs, library, execution, operations, factory, integrations)}
-    for name in sys.argv[1:] or cases:
+                                    rigs, library, execution, operations, factory, integrations,
+                                    rig_etags)}
+    # Needs the per-rig ETags from #13; run it by name until the service ships them.
+    pending = {'rig_etags'}
+    for name in sys.argv[1:] or [c for c in cases if c not in pending]:
         for language in ('python', 'typescript'):
             with sdk(language, os.environ['BONEZ_TOKEN']) as invoke:
                 invoke.language = language
